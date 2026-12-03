@@ -43,6 +43,7 @@ import { ACCESS_KEY, ACCESS_SERVICES, REVIEW_DAYS as ACCESS_DAYS, cleanReview, u
 import { checkRecipient, poisoningSuspects, suspectSet } from './address-check.js';
 import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue, ACTIVITY_FRESH_MS, readOwnBlock, ownBlockNotice, ownBlockAge } from './recipient-activity.js';
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
+import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
@@ -83,6 +84,8 @@ let lastBalances = { eth: null, usdc: null };
 let ownBlock = null;
 // Spending permissions card: the last reading (network + wallet it belongs to) and the saved addresses to check.
 let permReading = null, permReadingAt = 0, permBusy = false;
+// Network fee check card: the last reading (network + wallet it belongs to) and this page's readings for the trend.
+let feeReading = null, feeHistory = [], feeBusy = false;
 // Pilot support tally (Launch readiness → Pilot support playbook); declared early because Pilot go / no-go reads it.
 let supportTally;
 try { supportTally = cleanTally(JSON.parse(localStorage.getItem(TALLY_KEY) || 'null')); } catch { supportTally = cleanTally(null); }
@@ -213,6 +216,7 @@ function clearWallet() {
   setText('#wallet-address', 'No wallet connected'); setText('#receive-address', 'Connect and verify your wallet first.');
   setText('#wallet-balance', '— test ETH'); lastBalances = { eth: null, usdc: null }; ownBlock = null; renderOwnBlock();
   permReading = null; permReadingAt = 0; try { renderPermissions(); } catch { /* runs again once the page has loaded */ }
+  feeReading = null; try { renderFees(); } catch { /* runs again once the page has loaded */ }
   setText('#wallet-proof', session?.wallet ? `Previously linked: ${session.wallet.address}. Connect again to prove current control.` : 'A connection alone does not prove wallet ownership.');
   updateWalletControls();
 }
@@ -222,7 +226,7 @@ function clearPrivateWorkspace() {
   waitlistCursor = null; waitlistEmail = ''; waitlistTotal = 0; waitlistRecords.clear();
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
   for (const d of DECISIONS) discardDrafts.add(decisionKey(d)); renderDecisions(); clearReportImport();
-  ethPrice = null;
+  ethPrice = null; feeHistory = [];
   clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind();
   $('#connection-results').replaceChildren(); setText('#connection-status', '');
   $('#waitlist-search').reset(); $('#send-form').reset(); $('#password').value = '';
@@ -249,6 +253,7 @@ function updateWalletControls() {
   $('#queue-go').disabled = busy || !connection?.address; $('#queue-mine').disabled = !connection?.address;
   if (connection?.address && $('#sp-status').textContent.startsWith('Connect your wallet')) setText('#sp-status', 'Press Check permissions to read what this wallet has allowed.');
   $('#sp-check').disabled = busy || permBusy || !connection?.address; $('#sp-add').disabled = busy || permBusy;
+  $('#fc-check').disabled = busy || feeBusy || !connection?.address;
   for (const b of document.querySelectorAll('#queue-result .queue-find, #queue-result .tx-check, #queue-number-go')) b.disabled = busy || !connection?.address;
   $('#tx-check-all').disabled = busy || autoRunning || !connection?.address || !waitingItems(journal.values(), selectedNetwork().id).length;
   $('#create-checkout').disabled = busy || !verified || !checkoutReady || connection?.network.id !== 11155111;
@@ -604,7 +609,7 @@ function renderMainnet() {
 function dollars(n) { return Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }); }
 function setEthPrice(data) {
   const p = cleanPrice({ usd: data?.prices?.ETH?.usd, at: Date.parse(data?.fetchedAt) || Date.now(), source: data?.source });
-  if (p) ethPrice = p;
+  if (p) { ethPrice = p; try { renderFees(); } catch { /* the fee card renders once the page has loaded */ } }
   return p;
 }
 async function readEthPrice() {
@@ -1503,6 +1508,65 @@ $('#sp-form').addEventListener('submit', event => {
   if (connection?.address) refreshPermissions().then(() => setText('#sp-form-status', 'Added and checked.'));
 });
 setInterval(() => { if (permReading && !$('#tab-wallet').hidden && !document.hidden) renderPermissions(); }, 60000);
+
+// Network fees (wallet-src/fee-check.js): what sending ETH, sending USDC, an approval and a swap cost right now on
+// the network the wallet is on, read-only through the connected wallet. In this page only; nothing is saved.
+async function refreshFees() {
+  const current = connection;
+  if (feeBusy || !current?.address) return;
+  feeBusy = true; updateWalletControls(); setText('#fc-status', 'Reading the network fee…');
+  try {
+    const epoch = current.epoch;
+    const reading = await readFees(request => current.provider.request(request), current.network, { owner: current.address });
+    await current.assertCurrent(epoch);
+    if (current !== connection) return;
+    feeReading = reading; feeHistory = addFeeReading(feeHistory, reading);
+    setText('#fc-status', reading.l1Missing ? 'Read. The Base data fee could not be read, so amounts marked “>” are only part of the fee.' : '');
+  } catch (error) { if (current === connection) setText('#fc-status', /Wallet changed|session|Switch your wallet/i.test(error?.message || '') ? 'Your wallet or network changed. Check again.' : errorMessage(error)); }
+  finally { feeBusy = false; renderFees(); updateWalletControls(); }
+}
+function feeFor() {
+  return feeReading && connection?.address && feeReading.chainId === Number(connection.network.id) && feeReading.owner === connection.address.toLowerCase() ? feeReading : null;
+}
+function renderFees() {
+  const box = $('#fc-result'); if (!box) return;
+  const reading = feeFor();
+  if (!reading) {
+    show('#fc-result', false);
+    if (!connection?.address) setText('#fc-status', $('#fc-status').textContent.startsWith('Read') ? '' : 'Connect your wallet (Step 1) to read the fees on its network.');
+    else if (!feeBusy && /^Connect your wallet/.test($('#fc-status').textContent)) setText('#fc-status', 'Press Check fees to read the fees on this network now.');
+    return;
+  }
+  const network = connection.network, opts = { price: ethPrice }, age = feeAge(reading);
+  show('#fc-result', true); box.classList.toggle('is-stale', age.stale);
+  setText('#fc-headline', feeHeadline(reading, network, opts));
+  setText('#fc-meta', `Gas price ${gweiText(reading.gasPrice)} gwei${reading.block !== null ? ` · block ${reading.block.toLocaleString('en-US')}` : ''} · read ${age.text}${age.stale ? ' — fees move block by block, check again before you rely on it' : ''}.${network.testnet || ethPrice ? '' : ' Dollar amounts appear once prices are loaded (Portfolio & history).'}`);
+  const rows = feeCosts(reading, network), unit = network.testnet ? 'test ETH' : 'ETH';
+  $('#fc-list').replaceChildren(...rows.map(row => {
+    const c = costLine(row, network, opts), li = el('li', 'fc-row');
+    const amount = el('span', 'fc-amount', c.amount); if (c.money) amount.append(el('span', 'fc-money', c.money));
+    const covers = coverCount(reading.balance, row.total);
+    const detail = el('span', 'fc-detail', c.detail);
+    if (covers !== null) detail.append(document.createTextNode(' · '), el('span', 'fc-cover-n', covers >= 1000 ? 'your ETH covers 1,000+ of these' : covers === 0 ? 'your ETH does not cover this fee' : `your ETH covers about ${covers.toLocaleString('en-US')}`));
+    li.append(el('span', 'fc-label', row.label), amount, detail);
+    return li;
+  }));
+  const usdcRow = rows.find(r => r.id === 'usdc'), usdcCovers = usdcRow ? coverCount(reading.balance, usdcRow.total) : null;
+  if (reading.balance !== null) {
+    $('#fc-cover').textContent = `Your connected wallet holds ${feeEth(reading.balance, 4)} ${unit}.${usdcRow && usdcCovers !== null && usdcCovers < 3 ? ` That is not enough for three USDC transfers at today's fee: ${network.testnet ? 'get more test ETH from a faucet (Test session guide)' : 'add a little ETH before sending USDC'}.` : ''}`;
+    show('#fc-cover', true);
+  } else show('#fc-cover', false);
+  setText('#fc-pilot', pilotLine(reading, network, opts));
+  const trend = feeTrendText(feeTrend(feeHistory, reading.chainId));
+  setText('#fc-trend', trend); show('#fc-trend', !!trend);
+}
+$('#fc-check').addEventListener('click', refreshFees);
+$('#fc-copy').addEventListener('click', async () => {
+  const reading = feeFor(); if (!reading) return;
+  try { await navigator.clipboard.writeText(feeMarkdown(reading, connection.network, { price: ethPrice, history: feeHistory })); setText('#fc-status', 'Fees copied (no wallet address). Paste them into a note, the pilot invitation or a support reply.'); }
+  catch { setText('#fc-status', 'Copying was blocked by the browser. Select the figures above instead.'); }
+});
+setInterval(() => { if (feeReading && !$('#tab-wallet').hidden && !document.hidden) renderFees(); }, 60000);
 async function refreshBalances(checkSession = () => {}) {
   const current = connection, epoch = current.epoch;
   const [eth, usdc, blocked] = await Promise.allSettled([current.balance(), current.tokenBalance(), readOwnBlock(request => current.provider.request(request), current.address, current.network)]);
@@ -5348,4 +5412,5 @@ document.addEventListener('keydown', event => {
 });
 renderOutreach();
 renderPermissions();
+renderFees();
 ready().catch(error => setText('#auth-status', errorMessage(error)));

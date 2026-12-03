@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 22:18 UTC — [autopilot] Owner workspace: what a transaction costs right now
+
+- Crypto tools has a new card, "What does a transaction cost right now?" (between Send and Swap). Press "Check fees" and FYNX reads the current network fee from the network your wallet is on, plus Base's extra data fee.
+- It shows the cost of sending ETH, sending USDC, allowing USDC for a swap and a swap, in ETH and (once prices are loaded) in dollars, and how many of each your connected wallet's ETH can pay for.
+- On Base it tells you how much ETH a pilot user should keep so they can send their USDC (10 transfers at today's fee, with three times the room for busier hours) — useful for the pilot invitation and support replies. On test networks it reminds you those fees are not what pilot users will pay.
+- Each check is remembered on the open page only, so you can see whether fees are high or low compared with your earlier checks. "Copy fees" copies the figures without your wallet address. Nothing is signed, sent or saved.
+- Also findable from the search box ("fee", "gas") and the Crypto tools section bar ("Network fees").
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Crypto tools → Network fees).
+
 ## 2026-12-03 18:16 UTC — [autopilot] Owner workspace: your ETH pilot limit in dollars
 
 - Launch readiness → Pilot go / no-go now checks the ETH limit against your dollar pilot limit at today's ETH price. Press "Check at today's price" (or load prices in Portfolio & history). If the ETH limit is worth more than your limit, the check says so and gives the largest ETH amount that fits. If it is within 10%, it warns you how big a price rise would push it over. A price more than an hour old never counts as OK.

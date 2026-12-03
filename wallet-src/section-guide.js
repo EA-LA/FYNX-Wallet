@@ -24,6 +24,7 @@ export const SECTIONS = {
     { id: 'wallet', label: 'Connect', target: '#wallet-card' },
     { id: 'balance', label: 'Balances', target: '#balance-card' },
     { id: 'send', label: 'Send', target: '#send-card' },
+    { id: 'fees', label: 'Network fees', target: '#fee-card' },
     { id: 'swap', label: 'Swap', target: '#swap-card' },
     { id: 'permissions', label: 'Spending permissions', target: '#permissions-card' },
     { id: 'track', label: 'Track', target: '#track-card' },
