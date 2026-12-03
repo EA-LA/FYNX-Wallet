@@ -8,6 +8,7 @@
 - The written pilot approval records the ETH price it used.
 - The price is only kept on the open page and is cleared when you sign out. It never changes a limit by itself.
 - See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Launch readiness → Pilot go / no-go, and Crypto tools → Real-money sending).
+- Fixed: publishing to the live site had stopped because new security warnings were published for third-party building blocks (a connection library used by the wallet code and by Firebase, plus three small tools in the server folders). They are updated to the fixed versions; nothing about how FYNX works changed, and nothing was deployed to the server.
 
 ## 2026-11-28 08:30 UTC — [autopilot] Crypto tools: see what a swap really gave you
 
