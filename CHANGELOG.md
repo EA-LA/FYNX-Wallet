@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 18:16 UTC — [autopilot] Owner workspace: your ETH pilot limit in dollars
+
+- Launch readiness → Pilot go / no-go now checks the ETH limit against your dollar pilot limit at today's ETH price. Press "Check at today's price" (or load prices in Portfolio & history). If the ETH limit is worth more than your limit, the check says so and gives the largest ETH amount that fits. If it is within 10%, it warns you how big a price rise would push it over. A price more than an hour old never counts as OK.
+- Before real-money sending is on, the same check tells you which ETH limit to set when you turn it on.
+- Crypto tools → Real-money sending: under "Maximum ETH per transfer" you now see what that amount is worth in dollars, and whether it is more than your pilot limit.
+- The written pilot approval records the ETH price it used.
+- The price is only kept on the open page and is cleared when you sign out. It never changes a limit by itself.
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Launch readiness → Pilot go / no-go, and Crypto tools → Real-money sending).
+
 ## 2026-11-28 08:30 UTC — [autopilot] Crypto tools: see what a swap really gave you
 
 - After a test swap confirms, the Track section now shows a "Swap result": what you paid, what you received, the quote you approved and how close the result came to it (and whether it stayed within your slippage limit), the rate the test pool gave (clearly marked as not a market price), the pool fee and the network fee you paid.

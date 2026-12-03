@@ -29,6 +29,43 @@ const usd = n => `US$${Number(n).toLocaleString('en-US')}`;
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10);
 const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
 
+// The ETH pilot limit in dollars at a price read from the price service (Crypto tools → Portfolio, or "Check at
+// today's price" on Pilot go / no-go). `price` is { usd, at (ms), source } or null. A price older than this is
+// still shown, but marked old and never counted as OK. Nothing here is stored: the price lives in the page.
+export const PRICE_FRESH_MS = 60 * 60 * 1000;
+// Close to the limit: within this share of it, a normal day's ETH move can take the limit over.
+export const PRICE_MARGIN = 0.9;
+const money = n => `US$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// Largest ETH amount (4 decimals, rounded down) worth at most `dollars` at `usd` per ETH.
+export function ethFor(dollars, usd) {
+  if (!(dollars > 0) || !(usd > 0)) return '';
+  const tenThousandths = Math.floor((dollars / usd) * 10000 + 1e-9);
+  return (tenThousandths / 10000).toFixed(4).replace(/\.?0+$/, '') || '0';
+}
+export function cleanPrice(price) {
+  const usd = Number(price?.usd), at = Number(price?.at);
+  return usd > 0 && Number.isFinite(usd) && at > 0 && Number.isFinite(at) ? { usd, at, source: typeof price.source === 'string' ? price.source.slice(0, 40) : '' } : null;
+}
+// One check: how many dollars the ETH limit is worth and whether that fits the owner's per-transfer limit.
+// `eth` is the switch's ETH limit when real-money sending is on, otherwise FYNX's ceiling (what the owner could set).
+export function ethPriceCheck({ eth, perTx = 0, price = null, now = Date.now(), switchOn = false } = {}) {
+  const p = cleanPrice(price), amount = Number(eth);
+  if (!(amount > 0)) return null;
+  const which = switchOn ? `The switch allows ${eth} ETH per transfer` : `FYNX’s ceiling is ${eth} ETH per transfer`;
+  if (!p) return { state: switchOn ? 'warn' : 'info', title: 'ETH limit in dollars', detail: `${which}. The ETH price moves, so check it at today’s price before you approve and again during the pilot${perTx ? ` (your limit: ${usd(perTx)})` : ''}. Live prices need the price service (Your services).`, action: { kind: 'price' } };
+  const worth = amount * p.usd, age = now - p.at, mins = Math.max(0, Math.round(age / 60000));
+  const when = `at ${money(p.usd)} per ETH${p.source ? ` (${p.source}, ` : ' ('}${mins < 1 ? 'just now' : mins < 120 ? `${mins} min ago` : `${Math.round(mins / 60)} hours ago`})`;
+  const fits = perTx ? ethFor(perTx, p.usd) : '';
+  const base = { title: 'ETH limit in dollars', worth, ethToFit: fits, priceUsd: p.usd, priceAt: p.at, action: { kind: 'price' } };
+  if (age > PRICE_FRESH_MS) return { ...base, state: 'warn', detail: `${which}, about ${money(worth)} ${when}. That price is old: check again before you decide.` };
+  if (!perTx) return { ...base, state: 'info', detail: `${which}, about ${money(worth)} ${when}. Decide your per-transfer limit to compare.`, action: { kind: 'decision', key: stepKey('pilot', 'limits') } };
+  if (worth > perTx) return { ...base, state: switchOn ? 'block' : 'info', detail: switchOn
+    ? `${which}, about ${money(worth)} ${when}: more than your pilot limit of ${usd(perTx)}. Lower the ETH limit in Real-money sending to ${fits} ETH or less.`
+    : `${which}, about ${money(worth)} ${when}, more than your pilot limit of ${usd(perTx)}. When you turn real-money sending on, set the ETH limit to ${fits} ETH or less.`, action: { kind: 'mainnet' } };
+  if (worth > perTx * PRICE_MARGIN) return { ...base, state: switchOn ? 'warn' : 'info', detail: `${which}, about ${money(worth)} ${when}: within your ${usd(perTx)}, but a rise of ${Math.max(1, Math.floor((perTx / worth - 1) * 100))}% in the ETH price would take it over. ${fits} ETH or less leaves no room; a little lower leaves some.`, action: { kind: 'mainnet' } };
+  return { ...base, state: switchOn ? 'ok' : 'info', detail: `${which}, about ${money(worth)} ${when}: within your pilot limit of ${usd(perTx)}. Check again during the pilot: the ETH price moves.` };
+}
+
 function findStep(plan, key) {
   for (const gate of plan?.items || []) for (const step of gate.steps || []) if (stepKey(gate.id, step.id) === key) return { gate, step };
   return null;
@@ -36,7 +73,7 @@ function findStep(plan, key) {
 const shortText = text => { const t = String(text || '').replace(/\s+/g, ' ').trim(); const cut = t.split(/(?<=[a-z0-9)])\.\s|:\s/i)[0]; return cut.length < t.length && cut.length > 12 ? cut : t.replace(/\.$/, ''); };
 
 // Everything optional; a missing fact is reported honestly, never assumed fine.
-export function pilotReadiness({ plan, records = {}, answers = {}, drill = null, register = null, mainnet = null, emergency = null, sheet = null, access = null, privacy = null, support = null, rollback = null, reliability = null, now = Date.now() } = {}) {
+export function pilotReadiness({ plan, records = {}, answers = {}, drill = null, register = null, mainnet = null, emergency = null, sheet = null, access = null, privacy = null, support = null, rollback = null, reliability = null, price = null, now = Date.now() } = {}) {
   const checks = [];
   const add = (group, state, title, detail, action = null) => checks.push({ group, state, title, detail, action });
   const approve = findStep(plan, APPROVE_KEY);
@@ -65,7 +102,13 @@ export function pilotReadiness({ plan, records = {}, answers = {}, drill = null,
     const usdc = Number(policy.USDC);
     if (perTx && usdc > perTx) add('limits', 'block', 'USDC limit matches your pilot limit', `The switch allows ${policy.USDC} USDC per transfer, more than your pilot limit of ${usd(perTx)}. Lower the USDC limit in Real-money sending.`, { kind: 'mainnet' });
     else if (perTx) add('limits', 'ok', 'USDC limit matches your pilot limit', `${policy.USDC} USDC per transfer, within your ${usd(perTx)} (1 USDC is designed to be worth US$1).`, { kind: 'mainnet' });
-    add('limits', 'warn', 'ETH limit in dollars', `The switch allows ${policy.ETH} ETH per transfer. The ETH price moves, so FYNX does not compare it with ${perTx ? usd(perTx) : 'your limit'} here: check it at today’s price before you approve and again during the pilot.`, { kind: 'mainnet' });
+    const ec = ethPriceCheck({ eth: policy.ETH, perTx, price, now, switchOn: true });
+    if (ec) add('limits', ec.state, ec.title, ec.detail, ec.action);
+  }
+  if (!policy && perTx) {
+    // Before the switch is on: what FYNX's ETH ceiling is worth today, and the ETH limit that fits the owner's limit.
+    const ec = ethPriceCheck({ eth: CEILINGS.ETH, perTx, price, now });
+    if (ec) add('limits', ec.state, ec.title, ec.detail, ec.action);
   }
   if (perMonth) add('limits', 'warn', 'Monthly limit per person', `FYNX does not add up each person’s transfers per month yet (that needs tracking on the server). Until it does, check monthly totals in the reconciliation during the pilot and stop anyone who reaches ${usd(perMonth)}.`, { kind: 'reconcile' });
 
@@ -136,7 +179,7 @@ const REPO = 'https://github.com/EA-LA/FYNX-Wallet/blob/main';
 
 // The written approval for checklist step pilot/approve, ready to print or paste into an email to yourself.
 // Fixed words, the owner's own decision answers and counts only: no addresses, emails or keys.
-export function approvalMarkdown(result, { plan, answers = {}, mainnet = null, date = new Date() } = {}) {
+export function approvalMarkdown(result, { plan, answers = {}, mainnet = null, price = null, date = new Date() } = {}) {
   const limits = answers[stepKey('pilot', 'limits')] || {}, support = answers[stepKey('pilot', 'support')] || {};
   const ready = result.verdict !== 'blocked';
   const L = [`# ${plan?.product || 'FYNX Wallet'} pilot release approval${ready ? '' : ' (DRAFT: not ready)'}`, '',
@@ -146,6 +189,7 @@ export function approvalMarkdown(result, { plan, answers = {}, mainnet = null, d
     `- Who: ${limits.people ? `${md(limits.people)} people from the waitlist` : 'group size to be decided'}${limits.states ? ` in ${md(limits.states)}` : ''}. Everyone else stays on the waitlist.`,
     `- Limits: ${limits.perTx ? `at most ${usd(limits.perTx)} per transfer` : 'per-transfer limit to be decided'}${limits.perMonth ? ` and ${usd(limits.perMonth)} per person per month` : ''}. FYNX ceiling: ${CEILINGS.USDC} USDC or ${CEILINGS.ETH} ETH per transfer.`,
     `- Real-money sending now: ${mainnet?.enabled ? `on, ${md(mainnet.USDC)} USDC / ${md(mainnet.ETH)} ETH per transfer` : 'off'}. Swaps stay off.`,
+    ...(() => { const p = cleanPrice(price); if (!p) return []; const eth = mainnet?.enabled ? Number(mainnet.ETH) : Number(CEILINGS.ETH); return eth > 0 ? [`- ETH price used: ${money(p.usd)} per ETH${p.source ? ` from ${md(p.source)}` : ''} at ${new Date(p.at).toISOString().slice(0, 16).replace('T', ' ')} UTC, so ${md(String(mainnet?.enabled ? mainnet.ETH : CEILINGS.ETH))} ETH is about ${money(eth * p.usd)}${limits.perTx ? `; ${ethFor(num(limits.perTx), p.usd)} ETH fits your per-transfer limit` : ''}. The price moves: check again during the pilot.`] : []; })(),
     `- Support: ${support.who ? md(support.who) : 'to be decided'}${support.reply ? `, first reply within ${SUPPORT_REPLY[support.reply] || md(support.reply)}` : ''}${support.hours ? `, ${SUPPORT_HOURS[support.hours] || md(support.hours)}` : ''}.`, '',
     '## Checks', '', '| Area | Check | State | Detail |', '| --- | --- | --- | --- |'];
   for (const [id, label] of GROUPS) for (const c of result.checks.filter(x => x.group === id)) L.push(`| ${md(label)} | ${md(c.title)} | ${STATE_WORD[c.state]} | ${md(c.detail)} |`);

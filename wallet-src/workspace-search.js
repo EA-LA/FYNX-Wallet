@@ -36,7 +36,7 @@ const PART_WORDS = {
     overview: 'progress percent gates summary report next steps pace', dates: 'calendar deadlines due overdue reminders ics',
     update: 'weekly update progress report share', history: 'finished done completed what happened',
     order: 'what can move now hand off engineering outside lawyer reviewer blocked waiting', session: 'plan a test session time minutes',
-    pilot: 'go no-go launch pilot ready release approve', support: 'customer help reply message inbox complaint',
+    pilot: 'go no-go launch pilot ready release approve eth price dollars usd limit', support: 'customer help reply message inbox complaint',
     rollback: 'pause stop pilot undo reopen', services: 'alchemy coingecko providers keys api status reliability uptime outage',
     checklist: 'steps gates tests passed failed filters', decisions: 'decide worksheet choices answers',
     drill: 'incident practice exercise rehearsal', connections: 'connection checks firebase app check network',
@@ -46,7 +46,7 @@ const PART_WORDS = {
     balance: 'balance receive qr address request amount payment deposit', send: 'send transfer pay recipient address poisoning look-alike',
     swap: 'swap exchange uniswap convert slippage quote result received rate', permissions: 'approval allowance revoke spend spender',
     track: 'track transaction hash stuck pending nonce speed up cancel replaced dropped confirmations swap result received',
-    fiat: 'buy sell card bank transak checkout on-ramp', mainnet: 'real money mainnet limits switch base turn on',
+    fiat: 'buy sell card bank transak checkout on-ramp', mainnet: 'real money mainnet limits switch base turn on eth in dollars price',
     portfolio: 'portfolio history transfers reconciliation register statement',
   },
   security: {

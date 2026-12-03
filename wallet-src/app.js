@@ -34,7 +34,7 @@ import { launchHistory, historyHeadline, historyMarkdown, weekTitle, weekCount, 
 import { PRIVACY_KEY, OUTCOMES as PR_OUTCOMES, typeLabel, outcomeLabel, defaultOutcome, localToday, cleanLog, addRequest, answerRequest, reopenRequest, removeRequest, requestState, logSummary, logMarkdown, privacyAttention, TARGET_DAYS, DUE_SOON_DAYS, privacyReportLines, parsePrivacyReport, mergePrivacyLogs } from './privacy-requests.js';
 import { SESSION_KEY, LENGTHS, NEEDS, needShort, planSession, cleanSession, startSession, sessionProgress, planMarkdown, sessionSummary } from './test-session.js';
 import { TIMING_KEY, sessionTimings, cleanTimings, addTimings, measuredTimes, estimateCorrections, paceRatio, timingLines, correctionsMarkdown, launchPace, daysAgo, minutesText as durationText, timingReportLines, parseTimingReport, mergeTimings, KEEP_PER_TEST as KEEP_TIMES } from './test-timing.js';
-import { pilotReadiness, approvalMarkdown, GROUPS as PILOT_GROUPS } from './pilot-readiness.js';
+import { pilotReadiness, approvalMarkdown, GROUPS as PILOT_GROUPS, cleanPrice, ethFor } from './pilot-readiness.js';
 import { SITUATIONS, URGENCY, LINKS, supportContext, replyTarget, replyText, matchMessage, playbookMarkdown } from './support-playbook.js';
 import { TALLY_KEY, cleanTally, logRequest, removeRequest as removeTallyRequest, clearTally, setAgain, markExplained, tallySummary, tallyMarkdown, briefSupport, tallyReportLines, parseTallyReport, mergeTallies } from './support-tally.js';
 import { ROLLBACK_KEY, TRIGGERS, STEPS, REOPEN_CHECKS, OUTCOMES, MAX_NOTE, cleanLog as cleanRollbackLog, startRollback, markStep, unmarkStep, setCheck, closeOptions, closeRollback, removePast, rollbackProgress, briefRollback, rollbackMarkdown, durationText as rbDuration, rollbackReportLines, parseRollbackReport, mergeRollbacks, rollbackDate } from './rollback-log.js';
@@ -70,6 +70,7 @@ let nameOfferFor = '';
 let lookupEntry = null; // the transaction last looked up by ID in the Track card (see renderLookup)
 let queueEntry = null; // the wallet last checked in "Check the wallet's numbers" (see renderQueue)
 const selectedNetwork = () => networkFor(Number($('#network-choice').value));
+let ethPrice = null; // ETH price from the price service, this page only (see setEthPrice)
 let generation = 0, verifiedAddress = null, busy = false, lastActivity = Date.now();
 let dashboardFrame = null, dashboardLoading = false, dashboardTimer;
 let waitlistCursor = null, waitlistEmail = '', waitlistTotal = 0;
@@ -221,6 +222,7 @@ function clearPrivateWorkspace() {
   waitlistCursor = null; waitlistEmail = ''; waitlistTotal = 0; waitlistRecords.clear();
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
   for (const d of DECISIONS) discardDrafts.add(decisionKey(d)); renderDecisions(); clearReportImport();
+  ethPrice = null;
   clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind();
   $('#connection-results').replaceChildren(); setText('#connection-status', '');
   $('#waitlist-search').reset(); $('#send-form').reset(); $('#password').value = '';
@@ -595,7 +597,31 @@ function renderMainnet() {
   $('#mainnet-card').classList.toggle('is-on', m.enabled);
   if (m.enabled) { if (!$('#mn-eth').value) $('#mn-eth').value = m.ETH; if (!$('#mn-usdc').value) $('#mn-usdc').value = m.USDC; }
   setText('#mn-on', m.enabled ? 'Save new limits' : 'Turn on with these limits');
-  show('#mn-off', m.enabled); renderNetworkNote(); updateWalletControls();
+  show('#mn-off', m.enabled); renderNetworkNote(); updateWalletControls(); renderEthUsd();
+}
+// ETH price read from the price service (Portfolio's dollar values or Pilot go / no-go). In this page only: never
+// stored, cleared on sign-out. Used to show what an ETH limit is worth in dollars; it never changes a limit.
+function dollars(n) { return Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }); }
+function setEthPrice(data) {
+  const p = cleanPrice({ usd: data?.prices?.ETH?.usd, at: Date.parse(data?.fetchedAt) || Date.now(), source: data?.source });
+  if (p) ethPrice = p;
+  return p;
+}
+async function readEthPrice() {
+  const data = await api({ action: 'prices' });
+  const p = setEthPrice(data); if (!p) throw new Error('The price service gave an unreadable answer. Try again in a moment.');
+  renderEthUsd(); renderPilotGate();
+  return p;
+}
+function renderEthUsd() {
+  const input = document.getElementById('mn-eth'); if (!input) return;
+  let line = document.getElementById('mn-eth-usd');
+  if (!line) { line = el('p', 'hint mn-usd'); line.id = 'mn-eth-usd'; line.setAttribute('aria-live', 'polite'); input.after(line); input.setAttribute('aria-describedby', 'mn-eth-usd'); input.addEventListener('input', renderEthUsd); }
+  const n = Number(input.value.trim()), limit = Number(decisionAnswers[stepKey('pilot', 'limits')]?.perTx) || 0;
+  if (!ethPrice) { line.textContent = 'In dollars: load prices in Portfolio & history, or press “Check at today’s price” in Launch readiness → Pilot go / no-go.'; return; }
+  const at = `at ${dollars(ethPrice.usd)} per ETH, ${new Date(ethPrice.at).toLocaleTimeString()}`;
+  const fit = limit > 0 ? ` Your pilot limit of US$${limit.toLocaleString('en-US')} is ${ethFor(limit, ethPrice.usd)} ETH.` : '';
+  line.textContent = input.value.trim() && n > 0 && Number.isFinite(n) ? `≈ ${dollars(n * ethPrice.usd)} ${at}.${limit > 0 && n * ethPrice.usd > limit ? ' More than your pilot limit.' : ''}${fit}` : `ETH is ${dollars(ethPrice.usd)} (${new Date(ethPrice.at).toLocaleTimeString()}).${fit}`;
 }
 function clearMainnet() { setMainnetPolicy(null); $('#mn-form').reset(); setText('#mn-status', ''); renderMainnet(); }
 async function saveMainnet(request, message) {
@@ -759,7 +785,7 @@ $('#pf-load').addEventListener('click', event => run(event.currentTarget, async 
   const data = await serverCall({ action: 'portfolio' }, '#pf-status'); checkSession(); if (!data) return;
   lastPortfolio = data;
   let priceData = null, priceNote = '';
-  try { priceData = await api({ action: 'prices' }); } catch (error) { priceNote = notDeployed(error) ? SERVER_UPDATE : errorMessage(error); }
+  try { priceData = await api({ action: 'prices' }); if (setEthPrice(priceData)) { renderEthUsd(); renderPilotGate(); } } catch (error) { priceNote = notDeployed(error) ? SERVER_UPDATE : errorMessage(error); }
   checkSession();
   const body = $('#pf-rows'); body.replaceChildren(); let total = 0, priced = false;
   for (const row of data.rows) {
@@ -3785,7 +3811,7 @@ let pilotGateOpen = false, pilotGateStatus = '';
 function currentPilotReadiness() {
   const emergency = session ? currentEmergencyPlan() : null;
   return pilotReadiness({
-    plan: launchPlan, records: launchRecords, answers: decisionAnswers, drill, register: pilotRegister, mainnet: mainnetPolicy(),
+    plan: launchPlan, records: launchRecords, answers: decisionAnswers, drill, register: pilotRegister, mainnet: mainnetPolicy(), price: ethPrice,
     emergency, sheet: emergency ? sheetFreshness(emergencySaved, emergency.state, accessToday()) : null,
     access: accessSummary(accessReview, accessToday()), privacy: privacyAttention(privacyLog, localToday()),
     support: tallySummary(supportTally), rollback: rollbackLog, reliability: serviceLog,
@@ -3797,6 +3823,7 @@ function pilotGateAction(action) {
   if (action.kind === 'decision') { selectTab('launch'); openDecision(action.key); return; }
   if (action.kind === 'drill') { drillPreferred = 'pilot'; selectTab('launch'); renderDrill(); openDrill(); return; }
   if (action.kind === 'mainnet') { selectTab('wallet'); scrollToCard('#mainnet-card'); return; }
+  if (action.kind === 'price') { checkPilotPrice(); return; }
   if (action.kind === 'reconcile') { selectTab('wallet'); scrollToCard('#portfolio-card'); return; }
   if (action.kind === 'wallet') { selectTab('wallet'); scrollToCard('#crypto-guide'); return; }
   if (action.kind === 'privacy') { openPrivacyRequest(privacyAttention(privacyLog, localToday()).next[0]?.id); return; }
@@ -3811,8 +3838,17 @@ function pilotGateAction(action) {
   }
 }
 const PILOT_STATE = { ok: ['OK', 'is-ok'], warn: ['Look at', 'is-warn'], block: ['To finish', 'is-block'], info: ['Note', 'is-info'] };
-const PILOT_GO = { step: 'Open the step', decision: 'Open the decision', drill: 'Open the practice run', mainnet: 'Open Real-money sending', reconcile: 'Open Portfolio & history', wallet: 'Open Crypto tools', privacy: 'Open the request', access: 'Open the access review', emergency: 'Open the emergency plan', support: 'Open the support requests', rollback: 'Open the rollback record', services: 'Open Your services', failed: 'Open the failed test' };
-function pilotApprovalText() { return approvalMarkdown(currentPilotReadiness(), { plan: launchPlan, answers: decisionAnswers, mainnet: mainnetPolicy() }); }
+const PILOT_GO = { price: 'Check at today’s price', step: 'Open the step', decision: 'Open the decision', drill: 'Open the practice run', mainnet: 'Open Real-money sending', reconcile: 'Open Portfolio & history', wallet: 'Open Crypto tools', privacy: 'Open the request', access: 'Open the access review', emergency: 'Open the emergency plan', support: 'Open the support requests', rollback: 'Open the rollback record', services: 'Open Your services', failed: 'Open the failed test' };
+async function checkPilotPrice() {
+  if (!session) { setText('#pg-status', 'Sign in to read the ETH price.'); return; }
+  const expected = generation; setText('#pg-status', 'Reading the ETH price…');
+  try {
+    const p = await readEthPrice(); if (expected !== generation) return;
+    pilotGateOpen = true; pilotGateStatus = `ETH price read: ${dollars(p.usd)}${p.source ? ` from ${p.source}` : ''}. The ETH limit check below uses it; it is kept in this page only.`;
+  } catch (error) { if (expected !== generation) return; pilotGateStatus = notDeployed(error) ? SERVER_UPDATE : errorMessage(error); }
+  renderPilotGate();
+}
+function pilotApprovalText() { return approvalMarkdown(currentPilotReadiness(), { plan: launchPlan, answers: decisionAnswers, mainnet: mainnetPolicy(), price: ethPrice }); }
 function renderPilotGate() {
   scheduleGuide();
   const box = document.getElementById('pilot-gate'); if (!box) return;
