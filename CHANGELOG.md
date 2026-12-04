@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-04 10:20 UTC — [autopilot] Owner workspace: your saved wallets, one tap to send
+
+- Crypto tools → Send now has "Your saved wallets" right under the address box. Every wallet you have named (here, in Portfolio & history, or after a confirmed transfer) is listed, most recently used first, with its short address and when you last sent to it. One tap fills in the recipient and moves you to the amount; the recipient check and your transfer review stay exactly the same.
+- This means you choose the recipient from your own records instead of copying an address from a transaction history, which is where look-alike scam addresses hide.
+- "Add or manage" lets you save a wallet ahead of time (for example the second test address for the send test), rename it, or forget it (with Undo). Typos, contracts, burn addresses and look-alikes of wallets you use are refused. If two saved wallets look alike, both are marked so you can check which one is right.
+- "Copy the list" gives you names and public addresses only. Everything stays in this browser.
+- Fixed: on Buy & sell, the "Create sandbox checkout" button was stuck to the box above it; it now has normal spacing.
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Crypto tools → Send).
+
 ## 2026-12-04 04:20 UTC — [autopilot] Owner workspace: real fees from your own transactions
 
 - Crypto tools → Track now shows the network fee each transaction really paid once it is confirmed (or failed): for example "Network fee paid: 0.00000029 ETH · 48,123 gas, including the Base data fee". Looking up any transaction ID shows the same line.

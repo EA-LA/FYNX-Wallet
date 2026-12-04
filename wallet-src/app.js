@@ -45,6 +45,7 @@ import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue,
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
+import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
 import { EMAIL_KEY, draftEmail, draftHeadline, cleanTermsUrl, cleanSignoff, cleanEmailSettings } from './pilot-email.js';
@@ -938,6 +939,7 @@ let lastRecipientSay = '';
 function renderRecipientCheck() {
   const box = $('#rcpt-check'), input = $('#recipient');
   if (!box || !input) return;
+  try { renderBook(); } catch { /* drawn again once the page has finished loading */ }
   const result = checkRecipient(input.value, recipientContext());
   box.hidden = result.state === 'empty';
   if (result.state === 'empty') { setText('#rcpt-say', ''); lastRecipientSay = ''; return; }
@@ -1045,6 +1047,101 @@ $('#rcpt-name-save').addEventListener('click', saveRecipientName);
 $('#rcpt-name-input').addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); saveRecipientName(); }
   if (event.key === 'Escape') { event.preventDefault(); $('#rcpt-name-input').value = ''; $('#recipient').focus(); }
+});
+// Saved wallets (wallet-src/address-book.js) in Step 3: your own names for wallets, most recently used first, to
+// choose a recipient from your own records instead of a transaction history. Choosing only fills in the address box;
+// the recipient check and the transfer review run as for a typed address. Names stay in this browser (same store as
+// the names in Portfolio & history and the "name this wallet" offer after a confirmed transfer).
+let bookOpen = false, bookUndo = null;
+function bookContext() { return { ...recipientContext(), journal: [...journal.values()], query: $('#book-query')?.value || '' }; }
+function renderBook() {
+  const list = $('#book-list'); if (!list) return;
+  const ctx = bookContext(), all = bookEntries({ ...ctx, query: '' }), shown = ctx.query ? bookEntries(ctx) : all;
+  const network = recipientNetwork() || selectedNetwork(), current = $('#recipient').value.trim().toLowerCase();
+  show('#book-query', all.length > BOOK_SHOWN || Boolean(ctx.query));
+  setText('#book-intro', all.length ? 'Choose a wallet you saved instead of copying an address from a transaction history, where look-alike scam addresses hide. Choosing only fills in the address: the checks and your review stay the same.' : 'No saved wallets yet. Save the wallets you send to (for example your second test wallet) with “Add or manage”, then choose them here instead of copying an address from a history.');
+  list.replaceChildren();
+  for (const e of shown.slice(0, ctx.query ? 20 : BOOK_SHOWN)) {
+    const li = el('li'), b = el('button', `book-pick${e.lookalike ? ' is-twin' : ''}`); b.type = 'button'; b.dataset.address = e.address;
+    b.setAttribute('aria-pressed', String(current === e.key));
+    b.append(el('span', 'book-name', e.label), el('code', 'book-addr', e.short), el('span', 'book-note', e.lookalike ? `Looks like “${e.lookalike.label}”: check which is right` : entryNote(e, { networkName: network?.name || '' })));
+    b.setAttribute('aria-label', `Send to ${e.label}, ${e.short}. ${e.lookalike ? `Warning: looks like ${e.lookalike.label}.` : entryNote(e)}`);
+    b.addEventListener('click', () => pickBookWallet(e));
+    li.append(b); list.append(li);
+  }
+  const hidden = shown.length - (ctx.query ? Math.min(shown.length, 20) : Math.min(shown.length, BOOK_SHOWN));
+  setText('#book-more', ctx.query && !shown.length ? 'No saved wallet matches.' : hidden > 0 ? `${hidden} more saved — type a name above to find one.` : '');
+  show('#book-more', Boolean($('#book-more').textContent));
+  $('#book-manage').setAttribute('aria-expanded', String(bookOpen)); show('#book-panel', bookOpen);
+  if (bookOpen) renderBookManage(all);
+}
+function renderBookManage(all) {
+  const list = $('#book-manage-list'); list.replaceChildren();
+  for (const e of all) {
+    const li = el('li', e.lookalike ? 'is-twin' : '');
+    const text = el('div', 'book-manage-text'); text.append(el('strong', '', e.label), el('code', 'book-addr', e.grouped));
+    if (e.lookalike) text.append(el('span', 'book-warn', `Shares the first ${e.lookalike.start} and last ${e.lookalike.end} characters with “${e.lookalike.label}” (${e.lookalike.short}). One of them may be a look-alike: check both with the receiving wallet and forget the wrong one.`));
+    const actions = el('div', 'book-actions');
+    const rename = el('button', 'text-button', 'Rename'); rename.type = 'button';
+    rename.setAttribute('aria-label', `Rename ${e.label}`);
+    rename.addEventListener('click', () => { $('#book-address').value = e.address; $('#book-name').value = e.label; $('#book-name').focus(); $('#book-name').select(); setText('#book-status', `Type the new name for ${e.short}, then press Save wallet.`); });
+    const forget = el('button', 'text-button danger-text', 'Forget'); forget.type = 'button';
+    forget.setAttribute('aria-label', `Forget ${e.label}`);
+    forget.addEventListener('click', () => {
+      const result = forgetWallet(walletNames, e.key);
+      if (!result.removed) return;
+      walletNames = result.labels; bookUndo = result.removed;
+      const saved = saveWalletNames();
+      afterBookChange();
+      showBookUndo(`Forgot “${e.label}”.${saved ? '' : ' This browser blocked saving: it comes back after a reload.'}`);
+    });
+    actions.append(rename, forget); li.append(text, actions); list.append(li);
+  }
+  if (!all.length) list.append(el('li', 'book-empty hint', 'Nothing saved yet.'));
+  $('#book-copy').disabled = !all.length;
+}
+function showBookUndo(message) {
+  const status = $('#book-status'); status.replaceChildren(document.createTextNode(`${message} `));
+  const undo = el('button', 'text-button', 'Undo'); undo.type = 'button';
+  undo.addEventListener('click', () => {
+    if (!bookUndo) return;
+    walletNames = restoreWallet(walletNames, bookUndo); const name = bookUndo.label; bookUndo = null;
+    saveWalletNames(); afterBookChange(); setText('#book-status', `“${name}” is back.`); $('#book-address').focus();
+  });
+  status.append(undo); undo.focus();
+}
+function afterBookChange() { if (lastHistory) renderHistory(); else renderRecipientCheck(); }
+function pickBookWallet(entry) {
+  const input = $('#recipient');
+  input.value = entry.address;
+  renderRecipientCheck(); updateWalletControls();
+  setText('#rcpt-say', `Recipient set to ${entry.label}, ${entry.short}. Compare it with the receiving wallet before you approve.`);
+  $('#amount').focus();
+}
+function saveBookWallet() {
+  const result = addWallet(walletNames, $('#book-address').value, $('#book-name').value, recipientContext());
+  if (result.error) { setText('#book-status', result.error); $(result.field === 'name' ? '#book-name' : '#book-address').focus(); return; }
+  walletNames = result.labels; bookUndo = null;
+  const saved = saveWalletNames();
+  $('#book-address').value = ''; $('#book-name').value = '';
+  afterBookChange();
+  setText('#book-status', `${result.renamed ? 'Renamed' : 'Saved'} “${result.label}” (${result.address.slice(0, 6)}…${result.address.slice(-4)})${saved ? ' in this browser' : ' until you reload: this browser blocked saving'}.`);
+  $('#book-address').focus();
+}
+$('#book-manage').addEventListener('click', () => { bookOpen = !bookOpen; renderBook(); if (bookOpen) $('#book-address').focus(); });
+$('#book-query').addEventListener('input', () => renderBook());
+$('#book-save').addEventListener('click', saveBookWallet);
+// These boxes sit inside the transfer form: Enter saves the wallet (or does nothing) instead of starting a review.
+for (const id of ['#book-address', '#book-name', '#book-query']) $(id).addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  if (id !== '#book-query') saveBookWallet();
+  else $('#book-list .book-pick')?.focus();
+});
+$('#book-copy').addEventListener('click', async () => {
+  const text = bookText(bookEntries({ ...bookContext(), query: '' }));
+  try { await navigator.clipboard.writeText(text); setText('#book-status', 'List copied: names and public addresses only.'); }
+  catch { setText('#book-status', 'This browser blocked copying.'); }
 });
 for (const id of ['#hx-direction', '#hx-token']) $(id).addEventListener('change', () => { historyEditing = ''; renderHistory(); });
 $('#hx-query').addEventListener('input', () => { historyEditing = ''; renderHistory(); });

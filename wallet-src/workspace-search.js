@@ -43,7 +43,7 @@ const PART_WORDS = {
   },
   wallet: {
     guide: 'test session setup faucet free test eth usdc start', wallet: 'connect metamask ledger extension verify ownership network',
-    balance: 'balance receive qr address request amount payment deposit', send: 'send transfer pay recipient address poisoning look-alike',
+    balance: 'balance receive qr address request amount payment deposit', send: 'send transfer pay recipient address poisoning look-alike saved wallets address book contacts',
     fees: 'fee fees gas gwei cost network fee data fee how much eth keep',
     swap: 'swap exchange uniswap convert slippage quote result received rate', permissions: 'approval allowance revoke spend spender',
     track: 'track transaction hash stuck pending nonce speed up cancel replaced dropped confirmations swap result received',

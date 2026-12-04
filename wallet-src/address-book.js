@@ -1,0 +1,107 @@
+// Saved wallets ("address book") for Crypto tools → Step 3 Send: pure helpers (no DOM, no network).
+// The owner's own names for wallets (history-tools labels, this browser only) become a short list to send to, so the
+// recipient is chosen from your own records instead of being copied from a transaction history, which is how
+// address-poisoning look-alikes get picked. Choosing a saved wallet only fills in the address box: the recipient check
+// and the transfer review run exactly as for a typed address. Nothing here signs, sends or reads the network.
+import { getAddress } from 'ethers';
+import { checkRecipient, knownWallets, isLookalike, sharedEnds, shortAddr, grouped } from './address-check.js';
+import { cleanLabels, setLabel, labelOf } from './history-tools.js';
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+export const BOOK_SHOWN = 6;
+const checksum = a => { try { return getAddress(a.toLowerCase()); } catch { return a; } };
+
+// Confirmed transfers this page sent to each address on one network (page journal items: { to, network: { id },
+// result: { status }, submittedAt, checkedAt }). Returns Map<lower address, { count, at }>.
+export function confirmedSends(items, chainId) {
+  const out = new Map();
+  for (const i of items || []) {
+    if (!i || typeof i.to !== 'string' || !ADDRESS.test(i.to) || i.result?.status !== 'confirmed') continue;
+    if (chainId != null && Number(i.network?.id) !== Number(chainId)) continue;
+    const k = i.to.toLowerCase(), at = i.checkedAt || i.submittedAt || 0, cur = out.get(k) || { count: 0, at: 0 };
+    out.set(k, { count: cur.count + 1, at: Math.max(cur.at, at) });
+  }
+  return out;
+}
+
+// The saved wallets, most recently used first (a confirmed send on this page, then the loaded history), then the most
+// recently named. ctx: { labels, chainId, journal: page journal items, transfers: cleaned history, own: [addresses],
+// register: pilot register entries, query }.
+// Each entry: { address (checksummed), key, label, short, grouped, own, sentHere, sentHistory, lastSent (ms or null),
+// namedAt, lookalike: { label, short, start, end } | null }.
+export function bookEntries(ctx = {}) {
+  const labels = cleanLabels(ctx.labels), here = confirmedSends(ctx.journal, ctx.chainId);
+  const wallets = knownWallets({ own: ctx.own, labels, transfers: ctx.transfers, register: ctx.register });
+  const keys = Object.keys(labels);
+  const entries = keys.map(key => {
+    const w = wallets.get(key) || {}, h = here.get(key);
+    const historyAt = w.last && w.sent ? Date.parse(w.last) : 0;
+    const lastSent = Math.max(h?.at || 0, historyAt || 0) || null;
+    const address = checksum(key);
+    // Two saved wallets that look alike are worth a warning: one of them may have been copied from a poisoned history.
+    const twin = keys.find(other => other !== key && isLookalike(key, other));
+    const ends = twin ? sharedEnds(key, twin) : null;
+    return {
+      address, key, label: labels[key].label, short: shortAddr(address), grouped: grouped(address), own: Boolean(w.own),
+      sentHere: h?.count || 0, sentHistory: w.sent || 0, lastSent, namedAt: labels[key].at || 0,
+      lookalike: twin ? { label: labels[twin].label, short: shortAddr(checksum(twin)), start: ends.start, end: ends.end } : null
+    };
+  });
+  entries.sort((a, b) => (b.lastSent || 0) - (a.lastSent || 0) || b.namedAt - a.namedAt || a.label.localeCompare(b.label));
+  const q = String(ctx.query ?? '').trim().toLowerCase();
+  if (!q) return entries;
+  const hex = q.replace(/^0x/, '');
+  return entries.filter(e => e.label.toLowerCase().includes(q) || (/^[0-9a-f]+$/.test(hex) && hex.length >= 2 && e.key.slice(2).includes(hex)));
+}
+
+// One line under each saved wallet, in plain words.
+export function entryNote(entry, { networkName = '' } = {}) {
+  const parts = [];
+  if (entry.own) parts.push('your wallet');
+  if (entry.sentHere) parts.push(`sent from this page ${entry.sentHere === 1 ? 'once' : `${entry.sentHere} times`}${networkName ? ` on ${networkName}` : ''}`);
+  else if (entry.sentHistory) parts.push(`sent to ${entry.sentHistory === 1 ? 'once' : `${entry.sentHistory} times`} in the loaded history`);
+  if (entry.lastSent) parts.push(`last ${new Date(entry.lastSent).toISOString().slice(0, 10)}`);
+  if (!parts.length) parts.push('not sent to yet');
+  return parts.join(' · ');
+}
+
+// Save a new wallet (or rename one) from the "Add a wallet" form. The address goes through the same recipient check as
+// Step 3: typos, burn addresses, contracts and look-alikes of wallets you trust are refused, so a poisoned address
+// cannot be saved by mistake. Returns { labels, address, label, renamed } or { error, field: 'address' | 'name' }.
+export function addWallet(labels, rawAddress, rawName, ctx = {}, now = Date.now()) {
+  const text = String(rawAddress ?? '').trim();
+  if (!text) return { error: 'Paste the wallet address first.', field: 'address' };
+  const name = String(rawName ?? '').trim();
+  if (!name) return { error: 'Give the wallet a short name, for example “Second test wallet”.', field: 'name' };
+  const clean = cleanLabels(labels);
+  const check = checkRecipient(text, { ...ctx, labels: clean });
+  if (check.state === 'invalid') return { error: `${check.title}. ${check.lines[0]?.text || ''}`.trim(), field: 'address' };
+  if (check.state === 'danger') return { error: `Not saved: ${check.title.charAt(0).toLowerCase()}${check.title.slice(1)}. ${check.lines[0]?.text || ''}`.trim(), field: 'address' };
+  const renamed = Boolean(labelOf(clean, check.address));
+  const result = setLabel(clean, check.address, name, now);
+  if (result.error) return { ...result, field: 'name' };
+  if (!labelOf(result.labels, check.address)) return { error: 'Give the wallet a short name.', field: 'name' };
+  return { labels: result.labels, renamed, address: checksum(check.address), label: labelOf(result.labels, check.address) };
+}
+
+// Forget a saved wallet. Returns { labels, removed: { address, label, at } } so the page can offer Undo.
+export function forgetWallet(labels, address) {
+  const clean = cleanLabels(labels), key = String(address || '').toLowerCase();
+  if (!clean[key]) return { labels: clean, removed: null };
+  const removed = { address: key, ...clean[key] };
+  const result = setLabel(clean, key, '');
+  return { labels: result.labels, removed };
+}
+// Put a forgotten wallet back with its original naming time (Undo).
+export function restoreWallet(labels, removed) {
+  if (!removed || !ADDRESS.test(removed.address || '')) return cleanLabels(labels);
+  return cleanLabels({ ...cleanLabels(labels), [removed.address]: { label: removed.label, at: removed.at || 0 } });
+}
+
+// A plain list to keep with your records: names and public addresses only.
+export function bookText(entries, { date = new Date().toISOString().slice(0, 10) } = {}) {
+  const lines = [`FYNX saved wallets — ${date}`, 'Names and public addresses only. Compare each address in groups of four with the receiving wallet before sending.', ''];
+  if (!entries.length) lines.push('No saved wallets yet.');
+  for (const e of entries) lines.push(`${e.label}: ${e.address}${e.lookalike ? `  (looks like “${e.lookalike.label}”: check which one is right)` : ''}`);
+  return lines.join('\n');
+}
