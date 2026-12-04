@@ -43,7 +43,7 @@ import { ACCESS_KEY, ACCESS_SERVICES, REVIEW_DAYS as ACCESS_DAYS, cleanReview, u
 import { checkRecipient, poisoningSuspects, suspectSet } from './address-check.js';
 import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue, ACTIVITY_FRESH_MS, readOwnBlock, ownBlockNotice, ownBlockAge } from './recipient-activity.js';
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
-import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth } from './fee-check.js';
+import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
@@ -85,7 +85,11 @@ let ownBlock = null;
 // Spending permissions card: the last reading (network + wallet it belongs to) and the saved addresses to check.
 let permReading = null, permReadingAt = 0, permBusy = false;
 // Network fee check card: the last reading (network + wallet it belongs to) and this page's readings for the trend.
-let feeReading = null, feeHistory = [], feeBusy = false;
+let feeReading = null, feeHistory = [], feeBusy = false, baseFeeReading = null;
+// Gas the owner's own confirmed transactions really used (fee-check.js "Measured gas"): this browser only.
+let measuredFees = [];
+try { measuredFees = cleanMeasured(JSON.parse(localStorage.getItem(GAS_KEY) || '[]')); } catch { measuredFees = []; }
+function saveMeasuredFees() { try { if (measuredFees.length) localStorage.setItem(GAS_KEY, JSON.stringify(measuredFees)); else localStorage.removeItem(GAS_KEY); } catch { /* kept for this page only */ } }
 // Pilot support tally (Launch readiness → Pilot support playbook); declared early because Pilot go / no-go reads it.
 let supportTally;
 try { supportTally = cleanTally(JSON.parse(localStorage.getItem(TALLY_KEY) || 'null')); } catch { supportTally = cleanTally(null); }
@@ -226,7 +230,7 @@ function clearPrivateWorkspace() {
   waitlistCursor = null; waitlistEmail = ''; waitlistTotal = 0; waitlistRecords.clear();
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
   for (const d of DECISIONS) discardDrafts.add(decisionKey(d)); renderDecisions(); clearReportImport();
-  ethPrice = null; feeHistory = [];
+  ethPrice = null; feeHistory = []; baseFeeReading = null;
   clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind();
   $('#connection-results').replaceChildren(); setText('#connection-status', '');
   $('#waitlist-search').reset(); $('#send-form').reset(); $('#password').value = '';
@@ -1331,6 +1335,11 @@ async function checkStatus(hash, checkSession) {
   if (current !== connection) throw new Error('Wallet changed.');
   const before = item?.status;
   rememberOutcome(hash, current.network.id, result);
+  // A confirmed USDC send, approval or swap from this wallet teaches the fee card what such a transaction really uses.
+  if ((item || (result.from && result.from.toLowerCase() === current.address.toLowerCase())) && result.fee) {
+    const next = addMeasured(measuredFees, { chainId: current.network.id, call: result.call || item?.call, status: result.status, fee: result.fee, hash });
+    if (next.length !== measuredFees.length) { measuredFees = next; saveMeasuredFees(); renderFees(); }
+  }
   if (item) { item.status = result.status; item.result = result; item.checkedAt = Date.now(); if (Number.isSafeInteger(result.nonce)) item.nonce = result.nonce; if (result.call) item.call = result.call; renderJournal(); renderRecipientCheck(); }
   // Just turned out to be replaced: look up the speed-up / cancel that took its place once, by itself.
   if (item && result.status === 'replaced' && before !== 'replaced' && !item.replacement) {
@@ -1521,6 +1530,7 @@ async function refreshFees() {
     await current.assertCurrent(epoch);
     if (current !== connection) return;
     feeReading = reading; feeHistory = addFeeReading(feeHistory, reading);
+    if (reading.chainId === 8453) { baseFeeReading = reading; renderPilotEmail(); }
     setText('#fc-status', reading.l1Missing ? 'Read. The Base data fee could not be read, so amounts marked “>” are only part of the fee.' : '');
   } catch (error) { if (current === connection) setText('#fc-status', /Wallet changed|session|Switch your wallet/i.test(error?.message || '') ? 'Your wallet or network changed. Check again.' : errorMessage(error)); }
   finally { feeBusy = false; renderFees(); updateWalletControls(); }
@@ -1541,7 +1551,7 @@ function renderFees() {
   show('#fc-result', true); box.classList.toggle('is-stale', age.stale);
   setText('#fc-headline', feeHeadline(reading, network, opts));
   setText('#fc-meta', `Gas price ${gweiText(reading.gasPrice)} gwei${reading.block !== null ? ` · block ${reading.block.toLocaleString('en-US')}` : ''} · read ${age.text}${age.stale ? ' — fees move block by block, check again before you rely on it' : ''}.${network.testnet || ethPrice ? '' : ' Dollar amounts appear once prices are loaded (Portfolio & history).'}`);
-  const rows = feeCosts(reading, network), unit = network.testnet ? 'test ETH' : 'ETH';
+  const rows = feeCosts(reading, network, measuredFees), unit = network.testnet ? 'test ETH' : 'ETH';
   $('#fc-list').replaceChildren(...rows.map(row => {
     const c = costLine(row, network, opts), li = el('li', 'fc-row');
     const amount = el('span', 'fc-amount', c.amount); if (c.money) amount.append(el('span', 'fc-money', c.money));
@@ -1549,6 +1559,7 @@ function renderFees() {
     const detail = el('span', 'fc-detail', c.detail);
     if (covers !== null) detail.append(document.createTextNode(' · '), el('span', 'fc-cover-n', covers >= 1000 ? 'your ETH covers 1,000+ of these' : covers === 0 ? 'your ETH does not cover this fee' : `your ETH covers about ${covers.toLocaleString('en-US')}`));
     li.append(el('span', 'fc-label', row.label), amount, detail);
+    if (c.own) li.append(el('span', 'fc-own', c.own));
     return li;
   }));
   const usdcRow = rows.find(r => r.id === 'usdc'), usdcCovers = usdcRow ? coverCount(reading.balance, usdcRow.total) : null;
@@ -1556,14 +1567,21 @@ function renderFees() {
     $('#fc-cover').textContent = `Your connected wallet holds ${feeEth(reading.balance, 4)} ${unit}.${usdcRow && usdcCovers !== null && usdcCovers < 3 ? ` That is not enough for three USDC transfers at today's fee: ${network.testnet ? 'get more test ETH from a faucet (Test session guide)' : 'add a little ETH before sending USDC'}.` : ''}`;
     show('#fc-cover', true);
   } else show('#fc-cover', false);
-  setText('#fc-pilot', pilotLine(reading, network, opts));
+  setText('#fc-pilot', pilotLine(reading, network, { ...opts, measured: measuredFees }));
+  const measured = measuredSummary(measuredFees, reading.chainId);
+  setText('#fc-measured-text', measured || 'Amounts marked “≤” are typical upper amounts. Once your own USDC sends, approvals or swaps on this network confirm in Track, the card also shows what they really used.');
+  show('#fc-forget', !!measured);
   const trend = feeTrendText(feeTrend(feeHistory, reading.chainId));
   setText('#fc-trend', trend); show('#fc-trend', !!trend);
 }
 $('#fc-check').addEventListener('click', refreshFees);
+$('#fc-forget').addEventListener('click', () => {
+  measuredFees = []; saveMeasuredFees(); renderFees();
+  setText('#fc-status', 'Measured transactions forgotten in this browser. The card uses typical amounts again.'); $('#fc-check').focus();
+});
 $('#fc-copy').addEventListener('click', async () => {
   const reading = feeFor(); if (!reading) return;
-  try { await navigator.clipboard.writeText(feeMarkdown(reading, connection.network, { price: ethPrice, history: feeHistory })); setText('#fc-status', 'Fees copied (no wallet address). Paste them into a note, the pilot invitation or a support reply.'); }
+  try { await navigator.clipboard.writeText(feeMarkdown(reading, connection.network, { price: ethPrice, history: feeHistory, measured: measuredFees })); setText('#fc-status', 'Fees copied (no wallet address). Paste them into a note, the pilot invitation or a support reply.'); }
   catch { setText('#fc-status', 'Copying was blocked by the browser. Select the figures above instead.'); }
 });
 setInterval(() => { if (feeReading && !$('#tab-wallet').hidden && !document.hidden) renderFees(); }, 60000);
@@ -1832,6 +1850,7 @@ function renderJournal() {
         const meter = guideEl('div', 'tx-meter'), bar = guideEl('span', ''), share = Math.min(100, Math.round(item.result.confirmations / item.result.target * 100));
         meter.setAttribute('role', 'img'); meter.setAttribute('aria-label', `${item.result.confirmations} of ${item.result.target} confirmations`);
         bar.style.width = share + '%'; meter.append(bar); row.append(meter, guideEl('p', 'tx-when', `${Math.min(item.result.confirmations, 9999)} of ${item.result.target} confirmations`));
+        if (item.result.fee) row.append(guideEl('p', 'tx-fee', paidFeeText(item.result.fee, item.network)));
       }
     }
     const meta = [`Submitted ${new Date(item.submittedAt || Date.now()).toLocaleTimeString()}`];
@@ -1866,6 +1885,12 @@ function renderJournal() {
   if (focused) list.querySelector(`.tx-check[data-hash="${focused}"]`)?.focus();
   if (!list.children.length) { const empty = document.createElement('li'); empty.className = 'journal-empty'; empty.textContent = `No transactions submitted on ${selectedNetwork().name} in this page session yet.`; list.append(empty); }
   renderCryptoSetup(); renderQueue();
+}
+// "Network fee paid: 0.0000123 ETH (US$0.04) · 45,012 gas" for a mined transaction, from its receipt.
+function paidFeeText(fee, network) {
+  const wei = BigInt(fee.total), unit = network.testnet ? 'test ETH' : 'ETH';
+  const money = network.testnet ? '' : feeUsdText(feeUsd(wei, ethPrice));
+  return `Network fee paid: ${feeEth(wei, 3)} ${unit}${money ? ` (${money})` : ''} · ${Number(fee.gasUsed).toLocaleString('en-US')} gas${fee.l1 ? ', including the Base data fee' : ''}.`;
 }
 function replacementBox(item) {
   const box = guideEl('div', 'tx-replacement'), r = item.replacement;
@@ -2722,7 +2747,7 @@ function renderPilotEmail() {
   const terms = $('#wl-mail-terms'), sign = $('#wl-mail-sign');
   if (document.activeElement !== terms && !terms.value && mailSettings.termsUrl) terms.value = mailSettings.termsUrl;
   if (document.activeElement !== sign && !sign.value && mailSettings.signoff) sign.value = mailSettings.signoff;
-  const d = mailDraft = draftEmail($('#wl-mail-kind').value, { answers: decisionAnswers, plan: launchPlan, records: launchRecords, settings: mailSettings, sentOn: outreachDate() });
+  const d = mailDraft = draftEmail($('#wl-mail-kind').value, { answers: decisionAnswers, plan: launchPlan, records: launchRecords, settings: mailSettings, sentOn: outreachDate(), feeKeep: mailFeeKeep() });
   setText('#wl-mail-head', draftHeadline(d));
   $('#wl-mail-text').value = d.text;
   const list = $('#wl-mail-checks'); list.replaceChildren();
@@ -2737,8 +2762,14 @@ function renderPilotEmail() {
   const decisionGaps = new Map();
   for (const g of d.gaps) if (g.key) decisionGaps.set(g.key, [...(decisionGaps.get(g.key) || []), g.text]);
   for (const [key, texts] of decisionGaps) item(true, `Not decided yet: ${texts.join(', ')}`, `From “${d.gaps.find(g => g.key === key).label}” in Decisions only you can make.`, ['Open the decision ↗', () => { selectTab('launch'); openDecision(key); }]);
+  if (d.kind === 'invite') {
+    const keep = mailFeeKeep();
+    if (keep) item(false, `Fee advice included: keep about ${keep.eth} ETH`, `From your Base fee check at ${new Date(keep.at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}. It leaves the email an hour after that check.`);
+    else item(true, 'Optional: say how much ETH to keep for fees', 'Connect your wallet on Base (read-only) and press Check fees in Crypto tools; the invitation then tells people how much ETH to keep so they can send their USDC.', ['Open Network fees ↗', () => { selectTab('wallet'); $('#fee-card').scrollIntoView({ block: 'start' }); $('#fc-check').focus(); }]);
+  }
   for (const g of d.gaps) if (!g.key) item(true, `Missing: ${g.text}`, g.text.startsWith('link') ? 'Paste the public address of the approved terms page above once counsel has approved it.' : 'Pick the date in “Date for what you mark” above.', ['Fill it in', () => (g.text.startsWith('link') ? terms : $('#wl-out-date')).focus()]);
 }
+function mailFeeKeep() { return baseFeeReading ? pilotKeep(baseFeeReading, networkFor(8453), { measured: measuredFees }) : null; }
 function mailField(input, cleaner, field, errId) {
   const res = cleaner(input.value), err = $(errId);
   err.textContent = res.error || ''; err.classList.toggle('is-error', !!res.error);

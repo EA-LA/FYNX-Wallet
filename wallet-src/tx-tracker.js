@@ -24,6 +24,17 @@ const DATA = /^0x(?:[0-9a-fA-F]{2}){0,4096}$/;
 function callOf(tx) {
   return { to: ADDRESS.test(tx?.to || '') ? tx.to.toLowerCase() : null, value: QUANTITY.test(tx?.value || '') ? BigInt(tx.value).toString() : null, input: typeof tx?.input === 'string' && DATA.test(tx.input) ? tx.input.toLowerCase() : null };
 }
+// The network fee a mined transaction really paid, from its receipt: gas used × the price it paid per gas, plus
+// on Base (OP Stack) the L1 data fee the receipt reports. Decimal wei strings, or null when the receipt does not
+// say. Public on-chain facts only.
+export function paidFee(receipt, tx = null) {
+  const big = v => (typeof v === 'string' && QUANTITY.test(v) ? BigInt(v) : null);
+  const gasUsed = big(receipt?.gasUsed), price = big(receipt?.effectiveGasPrice) ?? big(tx?.gasPrice);
+  if (gasUsed === null || price === null || gasUsed <= 0n) return null;
+  const l1 = big(receipt?.l1Fee);
+  const total = gasUsed * price + (l1 ?? 0n);
+  return { gasUsed: gasUsed.toString(), gasPrice: price.toString(), l1: l1 === null ? null : l1.toString(), total: total.toString() };
+}
 function minutes(ms) { const m = Math.max(0, Math.round(ms / 60000)); return m < 1 ? 'under a minute' : m === 1 ? '1 minute' : `${m} minutes`; }
 function invalid() { return new Error('Transaction status could not be verified. Check the block explorer.'); }
 
@@ -50,8 +61,9 @@ export function classify(facts) {
       return result('reorged', `Block ${block} was replaced by the network (a reorganisation), so this inclusion no longer counts. The transaction usually comes back in a new block: check again in a minute and do not send it again yet.`, { block });
     }
     const confirmations = latest - block + 1, target = base.target, deep = confirmations >= target;
-    if (receipt.status === '0x0') return result('failed', `The transaction was included in block ${block} but failed, so nothing moved. A network fee was still charged.`, { block, confirmations, deep });
-    return result('confirmed', `Included in block ${block} with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}.${deep ? ` Past ${target} blocks: very unlikely to change.` : ` Wait for ${target} confirmations before treating it as settled.`}`, { block, confirmations, deep });
+    const fee = paidFee(receipt, tx), paid = fee ? { fee } : {};
+    if (receipt.status === '0x0') return result('failed', `The transaction was included in block ${block} but failed, so nothing moved. A network fee was still charged.`, { block, confirmations, deep, ...paid });
+    return result('confirmed', `Included in block ${block} with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}.${deep ? ` Past ${target} blocks: very unlikely to change.` : ` Wait for ${target} confirmations before treating it as settled.`}`, { block, confirmations, deep, ...paid });
   }
   const accountNonce = Number.isSafeInteger(facts.accountNonce) ? facts.accountNonce : null;
   const used = accountNonce !== null && nonce !== null && accountNonce > nonce;
@@ -287,6 +299,7 @@ export function lookupFacts(result, { origin = null } = {}) {
   if (Number.isSafeInteger(result.block)) rows.push(['Block', String(result.block)]);
   if (['confirmed', 'failed'].includes(result.status)) rows.push(['Confirmations', `${Math.min(result.confirmations, 9999)} of ${result.target}${result.deep ? ' (settled)' : ''}`]);
   if (result.call?.value && result.call.value !== '0' && (result.call.input === '0x' || result.call.input === null)) rows.push(['Sends ETH', `${formatWei(result.call.value)} ETH`]);
+  if (result.fee?.total) rows.push(['Network fee paid', `${formatWei(result.fee.total)} ETH (${Number(result.fee.gasUsed).toLocaleString('en-US')} gas${result.fee.l1 ? ', including the Base data fee' : ''})`]);
   rows.push(['Sent from FYNX', origin === 'page' ? 'Yes, on this page' : origin === 'register' ? 'Yes, in an earlier session (remembered in this browser)' : 'Not that this browser knows']);
   return rows;
 }

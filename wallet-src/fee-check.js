@@ -4,7 +4,8 @@
 // predeploy. From those it shows what sending ETH, sending USDC, allowing USDC for a swap and a swap cost
 // right now, how many of them the connected wallet's ETH covers, and how much ETH a pilot user should keep for
 // fees. Pure helpers: the network is reached only through the `request` function the page passes in (the
-// connected wallet's read calls). Nothing here signs, sends or changes anything, and no figure is stored.
+// connected wallet's read calls). Nothing here signs, sends or changes anything. The page keeps only the gas used by the owner's own
+// confirmed transactions ("Measured gas"), in this browser.
 import { NETWORKS } from '../firebase-wallet/functions/networks.js';
 
 // Base's GasPriceOracle predeploy (same address on Base and Base Sepolia, OP Stack documentation).
@@ -69,13 +70,85 @@ export async function readFees(request, network = {}, { owner = null, now = Date
 }
 
 // Cost per action: execution fee (gas × gas price) plus, on Base, the L1 data fee upper bound.
-export function feeCosts(reading, network = {}) {
+// `measured`: the owner's own confirmed transactions (see "Measured gas" below). When an action has some, the row
+// also carries what it costs at today's price with the gas those transactions really used (`own`), and the pilot
+// advice uses the higher of the typical amount and the most any of them used, so it is never short.
+export function feeCosts(reading, network = {}, measured = []) {
   if (!reading || typeof reading.gasPrice !== 'bigint') return [];
   return actionsFor(network).map(a => {
     const l2 = a.gas * reading.gasPrice;
     const l1 = usesL1Fee(network) ? (typeof reading.l1?.[a.bytes] === 'bigint' ? reading.l1[a.bytes] : null) : 0n;
-    return { id: a.id, label: a.label, gas: a.gas, exact: Boolean(a.exact), l2, l1, total: l2 + (l1 || 0n), l1Unknown: l1 === null };
+    const row = { id: a.id, label: a.label, gas: a.gas, exact: Boolean(a.exact), l2, l1, total: l2 + (l1 || 0n), l1Unknown: l1 === null };
+    const m = a.exact ? null : measuredGas(measured, reading.chainId, a.id);
+    row.measured = m;
+    row.own = m ? BigInt(m.median) * reading.gasPrice + (l1 || 0n) : null;
+    row.keepTotal = m && BigInt(m.high) > a.gas ? BigInt(m.high) * reading.gasPrice + (l1 || 0n) : row.total;
+    return row;
   });
+}
+
+// ---- Measured gas: what the owner's own confirmed transactions really used. ----
+// Kept in this browser only: the network, the kind of action, the gas used, the day and the public transaction ID
+// (so one transaction is never counted twice). No wallet address, amount or recipient is kept.
+export const GAS_KEY = 'fynx-owner-fee-gas-v1';
+export const MAX_MEASURED = 20; // per network and action: the newest are kept
+const SELECTORS = Object.freeze({ '0xa9059cbb': 'usdc', '0x095ea7b3': 'approve' });
+const HASH = /^0x[0-9a-fA-F]{64}$/;
+// Which fee action a transaction was, from its public call (to, input) on that network; null when it is none of
+// them. A plain ETH send is always exactly 21,000 gas, so it is not measured. An approval of zero (a revoke) is
+// cheaper than a real approval and would make the advice short, so it is not counted either.
+export function actionOfCall(call, network = {}) {
+  const to = typeof call?.to === 'string' ? call.to.toLowerCase() : null, input = typeof call?.input === 'string' ? call.input.toLowerCase() : '';
+  if (!to || input.length < 10) return null;
+  if (network.usdc && to === network.usdc.toLowerCase()) {
+    const kind = SELECTORS[input.slice(0, 10)] || null;
+    if (kind === 'approve' && input.length >= 138 && /^0+$/.test(input.slice(74, 138))) return null;
+    return kind;
+  }
+  if (network.router && to === network.router.toLowerCase()) return 'swap';
+  return null;
+}
+export function cleanMeasured(raw) {
+  const list = Array.isArray(raw) ? raw : [], seen = new Set(), out = [];
+  for (const m of list) {
+    if (!m || !NETWORKS[Number(m.chainId)] || !['usdc', 'approve', 'swap'].includes(m.action)) continue;
+    const gas = Number(m.gas);
+    if (!Number.isSafeInteger(gas) || gas < 21000 || gas > 5000000) continue;
+    if (typeof m.hash !== 'string' || !HASH.test(m.hash) || seen.has(m.hash.toLowerCase())) continue;
+    seen.add(m.hash.toLowerCase());
+    out.push({ chainId: Number(m.chainId), action: m.action, gas, at: Number.isFinite(m.at) ? m.at : 0, hash: m.hash.toLowerCase() });
+  }
+  return out;
+}
+// Adds one confirmed (or failed: it still used gas, but a failed one stops early, so only confirmed ones count)
+// transaction. Returns the same list when nothing changes.
+export function addMeasured(list, { chainId, call, status, fee, hash, at = Date.now() } = {}, network = NETWORKS[Number(chainId)]) {
+  const clean = cleanMeasured(list);
+  if (status !== 'confirmed' || !fee?.gasUsed || typeof hash !== 'string' || !HASH.test(hash)) return clean;
+  const action = actionOfCall(call, network || {});
+  if (!action || clean.some(m => m.hash === hash.toLowerCase())) return clean;
+  const next = cleanMeasured([...clean, { chainId: Number(chainId), action, gas: Number(fee.gasUsed), at, hash }]);
+  if (next.length === clean.length) return clean;
+  // Keep only the newest MAX_MEASURED per network and action.
+  const counts = {}, kept = [];
+  for (const m of [...next].sort((a, b) => b.at - a.at)) {
+    const k = `${m.chainId}:${m.action}`; counts[k] = (counts[k] || 0) + 1;
+    if (counts[k] <= MAX_MEASURED) kept.push(m);
+  }
+  return kept.sort((a, b) => a.at - b.at);
+}
+export function measuredGas(list, chainId, action) {
+  const gas = cleanMeasured(list).filter(m => m.chainId === Number(chainId) && m.action === action).map(m => m.gas).sort((a, b) => a - b);
+  if (!gas.length) return null;
+  const mid = Math.floor(gas.length / 2);
+  const median = gas.length % 2 ? gas[mid] : Math.ceil((gas[mid - 1] + gas[mid]) / 2);
+  return { count: gas.length, low: gas[0], high: gas.at(-1), median };
+}
+// One line about what has been measured on a network, for the card (empty when nothing has).
+export function measuredSummary(list, chainId) {
+  const names = { usdc: 'USDC send', approve: 'USDC approval', swap: 'swap' };
+  const parts = ['usdc', 'approve', 'swap'].map(a => [a, measuredGas(list, chainId, a)]).filter(([, m]) => m).map(([a, m]) => `${m.count} ${names[a]}${m.count === 1 ? '' : 's'}`);
+  return parts.length ? `Measured from your own confirmed transactions on this network: ${parts.join(', ')}.` : '';
 }
 
 // ETH from wei with up to `places` significant digits after the leading zeros, never rounded up:
@@ -126,7 +199,7 @@ export function coverCount(balance, total) {
 export function keepAdvice(rows, transfers = KEEP_TRANSFERS) {
   const usdc = rows.find(r => r.id === 'usdc') || rows.find(r => r.id === 'eth');
   if (!usdc || usdc.l1Unknown) return null;
-  const raw = usdc.total * BigInt(transfers) * KEEP_HEADROOM;
+  const raw = (typeof usdc.keepTotal === 'bigint' ? usdc.keepTotal : usdc.total) * BigInt(transfers) * KEEP_HEADROOM;
   return { wei: roundUp2(raw), transfers, action: usdc.id };
 }
 export function roundUp2(wei) {
@@ -178,8 +251,8 @@ export function feeHeadline(reading, network = {}, { price = null, now = Date.no
 }
 
 // What the numbers mean for the pilot, in a sentence or two (or null on test networks without a Base reading).
-export function pilotLine(reading, network = {}, { price = null, now = Date.now() } = {}) {
-  const rows = feeCosts(reading, network);
+export function pilotLine(reading, network = {}, { price = null, now = Date.now(), measured = [] } = {}) {
+  const rows = feeCosts(reading, network, measured);
   if (network.testnet) return `Fees on ${network.name} are not what pilot users will pay. Switch your wallet and this page to Base (read-only) and check again to see real costs.`;
   const keep = keepAdvice(rows);
   if (!keep) return 'The Base data fee could not be read, so FYNX cannot suggest how much ETH to keep. Check again in a moment.';
@@ -192,20 +265,26 @@ export function costLine(row, network = {}, { price = null, now = Date.now() } =
   const money = network.testnet ? '' : usdText(usdFor(row.total, price, now));
   const parts = [`${row.gas.toLocaleString('en-US')} gas${row.exact ? '' : ' at most, typically'}`];
   if (usesL1Fee(network)) parts.push(row.l1Unknown ? 'Base data fee not read' : `includes up to ${ethText(row.l1)} ${unit} Base data fee`);
-  return { amount: `${row.l1Unknown ? '> ' : row.exact ? '' : '≤ '}${ethText(row.total)} ${unit}`, money, detail: parts.join(' · ') };
+  let own = '';
+  if (row.measured && typeof row.own === 'bigint') {
+    const m = row.measured, range = m.low === m.high ? `${m.low.toLocaleString('en-US')} gas` : `${m.low.toLocaleString('en-US')}–${m.high.toLocaleString('en-US')} gas`;
+    const ownMoney = network.testnet ? '' : usdText(usdFor(row.own, price, now));
+    own = `Your ${m.count === 1 ? 'confirmed one' : `${m.count} confirmed`} used ${range}: about ${row.l1Unknown ? 'more than ' : ''}${ethText(row.own)} ${unit}${ownMoney ? ` (${ownMoney})` : ''} at today's price.`;
+  }
+  return { own, amount: `${row.l1Unknown ? '> ' : row.exact ? '' : '≤ '}${ethText(row.total)} ${unit}`, money, detail: parts.join(' · ') };
 }
 
 // Markdown copy for notes, the pilot invitation or a support reply. Public facts only: no wallet address.
-export function feeMarkdown(reading, network = {}, { price = null, now = Date.now(), history = [] } = {}) {
-  const rows = feeCosts(reading, network);
+export function feeMarkdown(reading, network = {}, { price = null, now = Date.now(), history = [], measured = [] } = {}) {
+  const rows = feeCosts(reading, network, measured);
   if (!rows.length) return '';
   const when = new Date(reading.at).toISOString().slice(0, 16).replace('T', ' ');
   const lines = [`# Network fees on ${network.name}`, '', `Read ${when} UTC${reading.block !== null ? ` at block ${reading.block.toLocaleString('en-US')}` : ''}. Gas price ${gweiText(reading.gasPrice)} gwei.`, ''];
   for (const row of rows) {
     const c = costLine(row, network, { price, now });
-    lines.push(`- ${row.label}: ${c.amount}${c.money ? ` (${c.money})` : ''} — ${c.detail}`);
+    lines.push(`- ${row.label}: ${c.amount}${c.money ? ` (${c.money})` : ''} — ${c.detail}${c.own ? `. ${c.own}` : ''}`);
   }
-  const p = cleanSentence(pilotLine(reading, network, { price, now }));
+  const p = cleanSentence(pilotLine(reading, network, { price, now, measured }));
   if (p) lines.push('', p);
   const t = trendText(feeTrend(history, reading.chainId));
   if (t) lines.push('', t);
@@ -214,3 +293,13 @@ export function feeMarkdown(reading, network = {}, { price = null, now = Date.no
   return `${lines.join('\n')}\n`;
 }
 const cleanSentence = s => (typeof s === 'string' ? s.trim() : '');
+
+// For the pilot invitation email: how much ETH a pilot member should keep on Base for fees, from a Base (not test
+// network) reading no older than KEEP_FRESH_MS. Null otherwise, so the email simply leaves the line out.
+export const KEEP_FRESH_MS = 60 * 60 * 1000;
+export function pilotKeep(reading, network = {}, { measured = [], now = Date.now() } = {}) {
+  if (!reading || network.testnet !== false || Number(network.id) !== 8453 || reading.chainId !== 8453) return null;
+  if (!(now - reading.at <= KEEP_FRESH_MS) || reading.at > now + 60000) return null;
+  const keep = keepAdvice(feeCosts(reading, network, measured));
+  return keep ? { eth: ethText(keep.wei), transfers: keep.transfers, at: reading.at } : null;
+}

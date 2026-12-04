@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-04 04:20 UTC — [autopilot] Owner workspace: real fees from your own transactions
+
+- Crypto tools → Track now shows the network fee each transaction really paid once it is confirmed (or failed): for example "Network fee paid: 0.00000029 ETH · 48,123 gas, including the Base data fee". Looking up any transaction ID shows the same line.
+- The "What does a transaction cost right now?" card learns from your own confirmed USDC sends, USDC approvals and swaps. Under each of those it now says what yours really used and what that costs at today's fee ("Your 3 confirmed used 45,012–62,113 gas: about … ETH"). If one of yours used more than the usual amount, the "how much ETH should a pilot user keep" advice goes up so it is never too low.
+- Only the amount of gas, the kind of transaction, the day and the public transaction ID are remembered, in this browser only (no wallet address, amount or recipient). "Forget measured transactions" clears them.
+- Waitlist → Pilot invite list → Invitation email: after you check fees on Base (read-only), the invitation adds one line telling people how much ETH to keep in their wallet so they can send their USDC. It drops out an hour after the check, so the figure is never stale. Without a Base check the panel shows "Optional: say how much ETH to keep for fees" with a button that takes you to the fee card.
+- Nothing is signed or sent. See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Crypto tools → Network fees and Track; Waitlist → Pilot invite list).
+
 ## 2026-12-03 22:18 UTC — [autopilot] Owner workspace: what a transaction costs right now
 
 - Crypto tools has a new card, "What does a transaction cost right now?" (between Send and Swap). Press "Check fees" and FYNX reads the current network fee from the network your wallet is on, plus Base's extra data fee.

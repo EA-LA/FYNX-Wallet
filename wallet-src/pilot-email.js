@@ -89,7 +89,9 @@ function gapper() {
 // One email: { subject, body, text (subject + body, ready to paste), gaps, ready, blockers, replyBy }.
 // sentOn is the day the owner sends it (the tracker's date box): the reply-by date follows the tracker's
 // own timing (a reminder 7 days after the invitation, "No reply" 7 days after the reminder).
-export function draftEmail(kind = 'invite', { answers = {}, plan = null, records = {}, settings = {}, sentOn = '' } = {}) {
+// feeKeep (optional): { eth, transfers } from a fresh Base fee check (fee-check.js pilotKeep). When given, the
+// invitation tells people to keep that much ETH for network fees; when not, the line is left out (not a gap).
+export function draftEmail(kind = 'invite', { answers = {}, plan = null, records = {}, settings = {}, sentOn = '', feeKeep = null } = {}) {
   if (!KINDS.some(k => k[0] === kind)) throw new Error(`Unknown email kind: ${kind}`);
   const f = emailFacts(answers), s = cleanEmailSettings(settings), { gaps, gap } = gapper();
   const readiness = sendReadiness(plan, records);
@@ -122,6 +124,7 @@ export function draftEmail(kind = 'invite', { answers = {}, plan = null, records
       'Hello,', '',
       `Thank you for joining the FYNX Wallet waitlist. We are opening FYNX Wallet to a small first group of ${size} in ${states}, and we would like to invite you to be one of them.`, '',
       'What to expect', `- ${walletLine}`, `- ${limitLine}`,
+      ...(feeLine(feeKeep) ? [`- ${feeLine(feeKeep)}`] : []),
       '- Blockchain transfers cannot be reversed once they are confirmed, and crypto prices can change quickly.',
       `- Please read the customer terms, privacy notice and risk disclosures before you start: ${terms}`, '',
       'How to accept',
@@ -147,6 +150,14 @@ export function draftEmail(kind = 'invite', { answers = {}, plan = null, records
   if (!readiness.ready) subject = `[DRAFT – do not send] ${subject}`;
   const body = lines.join('\n');
   return { kind, subject, body, text: `Subject: ${subject}\n\n${body}\n`, gaps, ready: readiness.ready && gaps.length === 0, blockers: readiness.blockers, replyBy };
+}
+
+// The network-fee sentence for the invitation, or '' without a usable figure.
+export function feeLine(feeKeep) {
+  const eth = typeof feeKeep?.eth === 'string' && /^\d+(\.\d+)?$/.test(feeKeep.eth) && Number(feeKeep.eth) > 0 ? feeKeep.eth : '';
+  if (!eth) return '';
+  const n = Number.isSafeInteger(feeKeep.transfers) && feeKeep.transfers > 0 ? feeKeep.transfers : 10;
+  return `Network fees on Base are paid in ETH, even when you send USDC. Keep about ${eth} ETH in your wallet on Base for them: at today’s fees that covers around ${n} USDC transfers with room to spare. Fees change, so we will tell you if this needs to go up.`;
 }
 
 // One line for the panel: can this be sent, and if not, why.
