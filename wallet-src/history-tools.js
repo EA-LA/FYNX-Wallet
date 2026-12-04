@@ -33,6 +33,8 @@ export function cleanLabel(raw) {
   if (text.length > MAX_LABEL) return { error: `Keep the name to ${MAX_LABEL} characters.` };
   return { label: text };
 }
+// Networks a saved wallet can be noted as "only on" (the networks the owner tools connect to).
+export const LABEL_NETWORKS = Object.freeze([84532, 11155111, 8453]);
 export function cleanLabels(raw) {
   const out = {};
   const entries = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw) : [];
@@ -41,7 +43,10 @@ export function cleanLabels(raw) {
     if (!ADDRESS.test(address) || !value || typeof value !== 'object') continue;
     const { label } = cleanLabel(value.label);
     if (!label) continue;
-    kept.push([address.toLowerCase(), { label, at: Number.isFinite(value.at) ? value.at : 0 }]);
+    // Optional `net`: the one network this wallet is used on (Saved wallets in Send). Only known networks are kept.
+    const entry = { label, at: Number.isFinite(value.at) ? value.at : 0 };
+    if (LABEL_NETWORKS.includes(value.net)) entry.net = value.net;
+    kept.push([address.toLowerCase(), entry]);
   }
   kept.sort((a, b) => b[1].at - a[1].at);
   for (const [address, value] of kept.slice(0, MAX_LABELS)) if (!out[address]) out[address] = value;
@@ -53,7 +58,8 @@ export function setLabel(labels, address, raw, now = Date.now()) {
   const result = cleanLabel(raw);
   if (result.error) return result;
   const next = { ...cleanLabels(labels) }, key = address.toLowerCase();
-  if (result.label) next[key] = { label: result.label, at: now }; else delete next[key];
+  // Renaming keeps the wallet's network note.
+  if (result.label) next[key] = { label: result.label, at: now, ...(LABEL_NETWORKS.includes(next[key]?.net) ? { net: next[key].net } : {}) }; else delete next[key];
   return { labels: cleanLabels(next) };
 }
 export const labelOf = (labels, address) => (typeof address === 'string' && labels?.[address.toLowerCase()]?.label) || '';

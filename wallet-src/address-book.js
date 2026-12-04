@@ -5,7 +5,11 @@
 // and the transfer review run exactly as for a typed address. Nothing here signs, sends or reads the network.
 import { getAddress } from 'ethers';
 import { checkRecipient, knownWallets, isLookalike, sharedEnds, shortAddr, grouped } from './address-check.js';
-import { cleanLabels, setLabel, labelOf } from './history-tools.js';
+import { cleanLabels, setLabel, labelOf, LABEL_NETWORKS } from './history-tools.js';
+
+// Plain names for the networks a saved wallet can be noted as "only on".
+export const NETWORK_NAMES = Object.freeze({ 84532: 'Base Sepolia', 11155111: 'Ethereum Sepolia', 8453: 'Base' });
+const netOf = value => { const n = Number(value); return LABEL_NETWORKS.includes(n) ? n : null; };
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export const BOOK_SHOWN = 6;
@@ -41,13 +45,16 @@ export function bookEntries(ctx = {}) {
     // Two saved wallets that look alike are worth a warning: one of them may have been copied from a poisoned history.
     const twin = keys.find(other => other !== key && isLookalike(key, other));
     const ends = twin ? sharedEnds(key, twin) : null;
+    // A wallet noted as "only on" another network than the one Send uses: still listed, but last and marked.
+    const net = labels[key].net ?? null, chainId = netOf(ctx.chainId);
     return {
+      net, netName: net ? NETWORK_NAMES[net] : '', offNetwork: Boolean(net && chainId && net !== chainId),
       address, key, label: labels[key].label, short: shortAddr(address), grouped: grouped(address), own: Boolean(w.own),
       sentHere: h?.count || 0, sentHistory: w.sent || 0, lastSent, namedAt: labels[key].at || 0,
       lookalike: twin ? { label: labels[twin].label, short: shortAddr(checksum(twin)), start: ends.start, end: ends.end } : null
     };
   });
-  entries.sort((a, b) => (b.lastSent || 0) - (a.lastSent || 0) || b.namedAt - a.namedAt || a.label.localeCompare(b.label));
+  entries.sort((a, b) => Number(a.offNetwork) - Number(b.offNetwork) || (b.lastSent || 0) - (a.lastSent || 0) || b.namedAt - a.namedAt || a.label.localeCompare(b.label));
   const q = String(ctx.query ?? '').trim().toLowerCase();
   if (!q) return entries;
   const hex = q.replace(/^0x/, '');
@@ -57,6 +64,8 @@ export function bookEntries(ctx = {}) {
 // One line under each saved wallet, in plain words.
 export function entryNote(entry, { networkName = '' } = {}) {
   const parts = [];
+  if (entry.offNetwork) parts.push(`only on ${entry.netName}${networkName ? `, not ${networkName}` : ''}`);
+  else if (entry.net) parts.push(`only on ${entry.netName}`);
   if (entry.own) parts.push('your wallet');
   if (entry.sentHere) parts.push(`sent from this page ${entry.sentHere === 1 ? 'once' : `${entry.sentHere} times`}${networkName ? ` on ${networkName}` : ''}`);
   else if (entry.sentHistory) parts.push(`sent to ${entry.sentHistory === 1 ? 'once' : `${entry.sentHistory} times`} in the loaded history`);
@@ -65,9 +74,29 @@ export function entryNote(entry, { networkName = '' } = {}) {
   return parts.join(' · ');
 }
 
+// Note the one network a saved wallet is used on (null or 'any' clears the note). Returns { labels } or { error }.
+export function setWalletNetwork(labels, address, net) {
+  const clean = cleanLabels(labels), key = String(address || '').toLowerCase();
+  if (!clean[key]) return { error: 'Save the wallet first.' };
+  const n = net == null || net === '' || net === 'any' ? null : netOf(net);
+  if (n == null && !(net == null || net === '' || net === 'any')) return { error: 'Choose one of the listed networks.' };
+  const { net: _old, ...rest } = clean[key];
+  return { labels: cleanLabels({ ...clean, [key]: n ? { ...rest, net: n } : rest }) };
+}
+
+// A plain warning when the chosen recipient is a saved wallet noted for another network than the one this transfer
+// uses (the same address on another network may not be a wallet you control there, e.g. an exchange deposit address
+// or a smart-contract wallet deployed on one network only). Never blocks the transfer. Returns { tone, text } or null.
+export function networkWarning(labels, address, chainId) {
+  const key = String(address || '').toLowerCase(), value = cleanLabels(labels)[key], chain = netOf(chainId);
+  if (!value?.net || !chain || value.net === chain) return null;
+  return { tone: 'warn', text: `You saved “${value.label}” as a wallet you use only on ${NETWORK_NAMES[value.net]}, and this transfer is on ${NETWORK_NAMES[chain]}. The same address on another network may not be a wallet you control there (an exchange deposit address or a smart-account wallet often exists on one network only). Switch networks, or check the receiving wallet supports ${NETWORK_NAMES[chain]}.` };
+}
+
 // Save a new wallet (or rename one) from the "Add a wallet" form. The address goes through the same recipient check as
 // Step 3: typos, burn addresses, contracts and look-alikes of wallets you trust are refused, so a poisoned address
-// cannot be saved by mistake. Returns { labels, address, label, renamed } or { error, field: 'address' | 'name' }.
+// cannot be saved by mistake. ctx.net: the one network it is used on ('any' or empty for every network).
+// Returns { labels, address, label, renamed, net } or { error, field: 'address' | 'name' | 'network' }.
 export function addWallet(labels, rawAddress, rawName, ctx = {}, now = Date.now()) {
   const text = String(rawAddress ?? '').trim();
   if (!text) return { error: 'Paste the wallet address first.', field: 'address' };
@@ -81,7 +110,14 @@ export function addWallet(labels, rawAddress, rawName, ctx = {}, now = Date.now(
   const result = setLabel(clean, check.address, name, now);
   if (result.error) return { ...result, field: 'name' };
   if (!labelOf(result.labels, check.address)) return { error: 'Give the wallet a short name.', field: 'name' };
-  return { labels: result.labels, renamed, address: checksum(check.address), label: labelOf(result.labels, check.address) };
+  let next = result.labels;
+  if ('net' in ctx) {
+    const noted = setWalletNetwork(next, check.address, ctx.net);
+    if (noted.error) return { error: noted.error, field: 'network' };
+    next = noted.labels;
+  }
+  const net = next[check.address.toLowerCase()]?.net ?? null;
+  return { labels: next, renamed, net, address: checksum(check.address), label: labelOf(next, check.address) };
 }
 
 // Forget a saved wallet. Returns { labels, removed: { address, label, at } } so the page can offer Undo.
@@ -95,13 +131,13 @@ export function forgetWallet(labels, address) {
 // Put a forgotten wallet back with its original naming time (Undo).
 export function restoreWallet(labels, removed) {
   if (!removed || !ADDRESS.test(removed.address || '')) return cleanLabels(labels);
-  return cleanLabels({ ...cleanLabels(labels), [removed.address]: { label: removed.label, at: removed.at || 0 } });
+  return cleanLabels({ ...cleanLabels(labels), [removed.address]: { label: removed.label, at: removed.at || 0, ...(removed.net ? { net: removed.net } : {}) } });
 }
 
 // A plain list to keep with your records: names and public addresses only.
 export function bookText(entries, { date = new Date().toISOString().slice(0, 10) } = {}) {
   const lines = [`FYNX saved wallets — ${date}`, 'Names and public addresses only. Compare each address in groups of four with the receiving wallet before sending.', ''];
   if (!entries.length) lines.push('No saved wallets yet.');
-  for (const e of entries) lines.push(`${e.label}: ${e.address}${e.lookalike ? `  (looks like “${e.lookalike.label}”: check which one is right)` : ''}`);
+  for (const e of entries) lines.push(`${e.label}: ${e.address}${e.net ? `  [only on ${e.netName}]` : ''}${e.lookalike ? `  (looks like “${e.lookalike.label}”: check which one is right)` : ''}`);
   return lines.join('\n');
 }

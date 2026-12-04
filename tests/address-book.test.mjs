@@ -139,3 +139,75 @@ test('the Step 3 page has the saved-wallets controls inside the transfer form, w
   // Enter in the book's boxes never starts a transfer review.
   assert.match(app, /for \(const id of \['#book-address', '#book-name', '#book-query'\]\)[^\n]*keydown/);
 });
+
+test('a saved wallet can be noted as used on one network; renaming, forgetting and Undo keep the note', async () => {
+  const { setWalletNetwork, networkWarning, NETWORK_NAMES } = await import('../wallet-src/address-book.js');
+  const { cleanLabels } = await import('../wallet-src/history-tools.js');
+  let labels = named([[SECOND, 'Exchange deposit'], [LEDGER, 'Ledger']]);
+  const noted = setWalletNetwork(labels, SECOND, 84532);
+  assert.equal(noted.labels[SECOND.toLowerCase()].net, 84532);
+  labels = noted.labels;
+  // Unknown networks, and noting a wallet that is not saved, are refused; 'any' clears the note.
+  assert.ok(setWalletNetwork(labels, SECOND, 1).error);
+  assert.ok(setWalletNetwork(labels, ME, 84532).error);
+  assert.equal(setWalletNetwork(labels, SECOND, 'any').labels[SECOND.toLowerCase()].net, undefined);
+  assert.equal(cleanLabels({ [SECOND.toLowerCase()]: { label: 'x', at: 1, net: 999 } })[SECOND.toLowerCase()].net, undefined);
+  // Renaming from Portfolio & history (setLabel) keeps the network.
+  const renamed = setLabel(labels, SECOND, 'Coinbase deposit', 5000).labels;
+  assert.deepEqual(renamed[SECOND.toLowerCase()], { label: 'Coinbase deposit', at: 5000, net: 84532 });
+  const { labels: after, removed } = forgetWallet(renamed, SECOND);
+  assert.equal(after[SECOND.toLowerCase()], undefined);
+  assert.equal(restoreWallet(after, removed)[SECOND.toLowerCase()].net, 84532);
+  assert.equal(NETWORK_NAMES[84532], 'Base Sepolia');
+});
+
+test('on another network the noted wallet is listed last, marked, and a warning (never a block) is given', async () => {
+  const { setWalletNetwork, networkWarning } = await import('../wallet-src/address-book.js');
+  let labels = named([[SECOND, 'Exchange deposit'], [LEDGER, 'Ledger']]);
+  labels = setWalletNetwork(labels, SECOND, 84532).labels;
+  // SECOND was named first but used most recently; on Base Sepolia it leads.
+  const journal = [{ to: SECOND.toLowerCase(), network: { id: 84532 }, result: { status: 'confirmed' }, submittedAt: 9000 }];
+  const here = bookEntries({ labels, chainId: 84532, journal });
+  assert.deepEqual(here.map(e => e.label), ['Exchange deposit', 'Ledger']);
+  assert.equal(here[0].offNetwork, false);
+  assert.equal(entryNote(here[0], { networkName: 'Base Sepolia' }), 'only on Base Sepolia · sent from this page once on Base Sepolia · last 1970-01-01');
+  const there = bookEntries({ labels, chainId: 11155111, journal });
+  assert.deepEqual(there.map(e => e.label), ['Ledger', 'Exchange deposit']);
+  assert.equal(there[1].offNetwork, true);
+  assert.match(entryNote(there[1], { networkName: 'Ethereum Sepolia' }), /^only on Base Sepolia, not Ethereum Sepolia/);
+  // Without a known network nothing is "off".
+  assert.equal(bookEntries({ labels }).find(e => e.label === 'Exchange deposit').offNetwork, false);
+  const warn = networkWarning(labels, SECOND, 11155111);
+  assert.equal(warn.tone, 'warn');
+  assert.match(warn.text, /only on Base Sepolia, and this transfer is on Ethereum Sepolia/);
+  assert.equal(networkWarning(labels, SECOND, 84532), null);
+  assert.equal(networkWarning(labels, LEDGER, 11155111), null);
+  assert.equal(networkWarning(labels, ME, 11155111), null);
+  assert.equal(networkWarning(labels, SECOND, null), null);
+  assert.match(bookText(there, { date: '2026-12-04' }), /Exchange deposit: 0x[0-9a-fA-F]{40} {2}\[only on Base Sepolia\]/);
+});
+
+test('Add a wallet saves the chosen network, keeps it on rename unless changed, and clears it with Every network', () => {
+  let r = addWallet({}, SECOND, 'Exchange deposit', { net: '84532' }, 1000);
+  assert.equal(r.net, 84532); assert.equal(r.labels[SECOND.toLowerCase()].net, 84532);
+  const kept = addWallet(r.labels, SECOND, 'Deposit', {}, 2000);
+  assert.equal(kept.renamed, true); assert.equal(kept.net, 84532);
+  const cleared = addWallet(r.labels, SECOND, 'Deposit', { net: 'any' }, 3000);
+  assert.equal(cleared.net, null); assert.equal(cleared.labels[SECOND.toLowerCase()].net, undefined);
+  r = addWallet({}, SECOND, 'Deposit', { net: '42' }, 1000);
+  assert.equal(r.field, 'network');
+});
+
+test('Send has the "Used on" choice and shows the network warning in the recipient check', () => {
+  const html = readFileSync(new URL('../owner.html', import.meta.url), 'utf8');
+  assert.match(html, /<label for="book-net">Used on<\/label><select id="book-net"[^>]*><option value="any">Every network<\/option><option value="84532">Base Sepolia only<\/option><option value="11155111">Ethereum Sepolia only<\/option><option value="8453">Base only<\/option><\/select>/);
+  const app = readFileSync(new URL('../wallet-src/app.js', import.meta.url), 'utf8');
+  assert.match(app, /networkWarning\(walletNames, result\.address, recipientContext\(\)\.chainId\)/);
+  assert.match(app, /net: \$\('#book-net'\)\.value/);
+});
+
+test('the recipient check reads "Careful" for a known wallet saved for another network', () => {
+  const app = readFileSync(new URL('../wallet-src/app.js', import.meta.url), 'utf8');
+  assert.match(app, /const shownState = offNet \? 'caution' : result\.state;/);
+  assert.match(app, /box\.className = `rcpt-check is-\$\{shownState\}`/);
+});

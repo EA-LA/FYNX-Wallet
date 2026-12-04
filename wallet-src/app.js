@@ -45,7 +45,7 @@ import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue,
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
-import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN } from './address-book.js';
+import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
 import { EMAIL_KEY, draftEmail, draftHeadline, cleanTermsUrl, cleanSignoff, cleanEmailSettings } from './pilot-email.js';
@@ -943,11 +943,17 @@ function renderRecipientCheck() {
   const result = checkRecipient(input.value, recipientContext());
   box.hidden = result.state === 'empty';
   if (result.state === 'empty') { setText('#rcpt-say', ''); lastRecipientSay = ''; return; }
-  box.className = `rcpt-check is-${result.state}`;
-  const badge = { invalid: 'Check', danger: 'Stop', caution: 'Careful', known: 'Known' }[result.state];
+  // A known wallet saved for another network reads "Careful" instead of "Known" (still never a block).
+  const offNet = result.address && result.state === 'known' ? networkWarning(walletNames, result.address, recipientContext().chainId) : null;
+  const shownState = offNet ? 'caution' : result.state;
+  box.className = `rcpt-check is-${shownState}`;
+  const badge = { invalid: 'Check', danger: 'Stop', caution: 'Careful', known: 'Known' }[shownState];
   setText('#rcpt-badge', badge); setText('#rcpt-title', result.title);
   const list = $('#rcpt-lines'); list.replaceChildren();
   for (const line of result.lines) list.append(el('li', `is-${line.tone}`, line.text));
+  // A saved wallet noted for another network (wallet-src/address-book.js networkWarning): a warning only, never a block.
+  const netLine = result.address && result.state !== 'invalid' ? networkWarning(walletNames, result.address, recipientContext().chainId) : null;
+  if (netLine) list.append(el('li', `is-${netLine.tone} rcpt-net-saved`, netLine.text));
   setText('#rcpt-grouped', result.grouped || ''); show('#rcpt-grouped-wrap', Boolean(result.grouped));
   renderRecipientNetwork(result); renderRecipientName(result);
   maybeAutoCheck(result);
@@ -1062,10 +1068,10 @@ function renderBook() {
   setText('#book-intro', all.length ? 'Choose a wallet you saved instead of copying an address from a transaction history, where look-alike scam addresses hide. Choosing only fills in the address: the checks and your review stay the same.' : 'No saved wallets yet. Save the wallets you send to (for example your second test wallet) with “Add or manage”, then choose them here instead of copying an address from a history.');
   list.replaceChildren();
   for (const e of shown.slice(0, ctx.query ? 20 : BOOK_SHOWN)) {
-    const li = el('li'), b = el('button', `book-pick${e.lookalike ? ' is-twin' : ''}`); b.type = 'button'; b.dataset.address = e.address;
+    const li = el('li'), b = el('button', `book-pick${e.lookalike ? ' is-twin' : ''}${e.offNetwork ? ' is-off' : ''}`); b.type = 'button'; b.dataset.address = e.address;
     b.setAttribute('aria-pressed', String(current === e.key));
     b.append(el('span', 'book-name', e.label), el('code', 'book-addr', e.short), el('span', 'book-note', e.lookalike ? `Looks like “${e.lookalike.label}”: check which is right` : entryNote(e, { networkName: network?.name || '' })));
-    b.setAttribute('aria-label', `Send to ${e.label}, ${e.short}. ${e.lookalike ? `Warning: looks like ${e.lookalike.label}.` : entryNote(e)}`);
+    b.setAttribute('aria-label', `Send to ${e.label}, ${e.short}. ${e.lookalike ? `Warning: looks like ${e.lookalike.label}.` : entryNote(e, { networkName: network?.name || '' })}`);
     b.addEventListener('click', () => pickBookWallet(e));
     li.append(b); list.append(li);
   }
@@ -1080,11 +1086,12 @@ function renderBookManage(all) {
   for (const e of all) {
     const li = el('li', e.lookalike ? 'is-twin' : '');
     const text = el('div', 'book-manage-text'); text.append(el('strong', '', e.label), el('code', 'book-addr', e.grouped));
+    if (e.net) text.append(el('span', 'book-net-note', `Used only on ${e.netName}`));
     if (e.lookalike) text.append(el('span', 'book-warn', `Shares the first ${e.lookalike.start} and last ${e.lookalike.end} characters with “${e.lookalike.label}” (${e.lookalike.short}). One of them may be a look-alike: check both with the receiving wallet and forget the wrong one.`));
     const actions = el('div', 'book-actions');
     const rename = el('button', 'text-button', 'Rename'); rename.type = 'button';
     rename.setAttribute('aria-label', `Rename ${e.label}`);
-    rename.addEventListener('click', () => { $('#book-address').value = e.address; $('#book-name').value = e.label; $('#book-name').focus(); $('#book-name').select(); setText('#book-status', `Type the new name for ${e.short}, then press Save wallet.`); });
+    rename.addEventListener('click', () => { $('#book-address').value = e.address; $('#book-name').value = e.label; $('#book-net').value = e.net ? String(e.net) : 'any'; $('#book-name').focus(); $('#book-name').select(); setText('#book-status', `Type the new name for ${e.short}, then press Save wallet.`); });
     const forget = el('button', 'text-button danger-text', 'Forget'); forget.type = 'button';
     forget.setAttribute('aria-label', `Forget ${e.label}`);
     forget.addEventListener('click', () => {
@@ -1115,17 +1122,17 @@ function pickBookWallet(entry) {
   const input = $('#recipient');
   input.value = entry.address;
   renderRecipientCheck(); updateWalletControls();
-  setText('#rcpt-say', `Recipient set to ${entry.label}, ${entry.short}. Compare it with the receiving wallet before you approve.`);
+  setText('#rcpt-say', `Recipient set to ${entry.label}, ${entry.short}.${entry.offNetwork ? ` Careful: you saved it as used only on ${entry.netName}.` : ''} Compare it with the receiving wallet before you approve.`);
   $('#amount').focus();
 }
 function saveBookWallet() {
-  const result = addWallet(walletNames, $('#book-address').value, $('#book-name').value, recipientContext());
-  if (result.error) { setText('#book-status', result.error); $(result.field === 'name' ? '#book-name' : '#book-address').focus(); return; }
+  const result = addWallet(walletNames, $('#book-address').value, $('#book-name').value, { ...recipientContext(), net: $('#book-net').value });
+  if (result.error) { setText('#book-status', result.error); $({ name: '#book-name', network: '#book-net' }[result.field] || '#book-address').focus(); return; }
   walletNames = result.labels; bookUndo = null;
   const saved = saveWalletNames();
-  $('#book-address').value = ''; $('#book-name').value = '';
+  $('#book-address').value = ''; $('#book-name').value = ''; $('#book-net').value = 'any';
   afterBookChange();
-  setText('#book-status', `${result.renamed ? 'Renamed' : 'Saved'} “${result.label}” (${result.address.slice(0, 6)}…${result.address.slice(-4)})${saved ? ' in this browser' : ' until you reload: this browser blocked saving'}.`);
+  setText('#book-status', `${result.renamed ? 'Updated' : 'Saved'} “${result.label}” (${result.address.slice(0, 6)}…${result.address.slice(-4)}${result.net ? `, used only on ${NETWORK_NAMES[result.net]}` : ''})${saved ? ' in this browser' : ' until you reload: this browser blocked saving'}.`);
   $('#book-address').focus();
 }
 $('#book-manage').addEventListener('click', () => { bookOpen = !bookOpen; renderBook(); if (bookOpen) $('#book-address').focus(); });
