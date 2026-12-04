@@ -45,6 +45,7 @@ import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue,
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
+import { explainRequest, explainMarkdown, checkSignature, proofMessage } from './sign-check.js';
 import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
@@ -234,7 +235,7 @@ function clearPrivateWorkspace() {
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
   for (const d of DECISIONS) discardDrafts.add(decisionKey(d)); renderDecisions(); clearReportImport();
   ethPrice = null; feeHistory = []; baseFeeReading = null;
-  clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind();
+  clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind(); clearSignCheck();
   $('#connection-results').replaceChildren(); setText('#connection-status', '');
   $('#waitlist-search').reset(); $('#send-form').reset(); $('#password').value = '';
   setText('#waitlist-count', 'Load registrations to see the latest entries.'); show('#more-waitlist', false);
@@ -1717,6 +1718,72 @@ $('#fc-copy').addEventListener('click', async () => {
   catch { setText('#fc-status', 'Copying was blocked by the browser. Select the figures above instead.'); }
 });
 setInterval(() => { if (feeReading && !$('#tab-wallet').hidden && !document.hidden) renderFees(); }, 60000);
+// Signature check (wallet-src/sign-check.js): explain a signing request, or find who signed a message. Read-only and
+// local: the pasted text never leaves this page and is cleared on sign-out.
+const SC_LEVEL = { danger: 'Do not sign', caution: 'Check carefully', safe: 'Looks as expected', stop: 'Stop', info: '' };
+let scResult = null;
+function signContext() {
+  const saved = Object.entries(walletNames || {}).map(([address, v]) => ({ address, label: v?.label || '' }));
+  return { own: connection?.address || null, saved, chainId: connection?.network?.id ?? (Number($('#network-choice')?.value) || null) };
+}
+function setScMode(mode) {
+  for (const b of document.querySelectorAll('[data-sc-mode]')) b.setAttribute('aria-pressed', String(b.dataset.scMode === mode));
+  show('#sc-explain', mode === 'explain'); show('#sc-verify', mode === 'verify'); setText('#sc-status', '');
+}
+function renderSignCheck() {
+  const r = explainRequest($('#sc-input').value, signContext());
+  scResult = r;
+  const box = $('#sc-result');
+  if (r.kind === 'empty') { show('#sc-result', false); setText('#sc-status', 'Paste a signing request first.'); $('#sc-input').focus(); return; }
+  if (r.kind === 'secret') { $('#sc-input').value = ''; }
+  box.className = `sc-result is-${r.level}`;
+  setText('#sc-verdict', `${SC_LEVEL[r.level] ? `${SC_LEVEL[r.level]}: ` : ''}${r.verdict}`);
+  setText('#sc-what', r.what);
+  $('#sc-facts').replaceChildren(...r.facts.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  show('#sc-facts', r.facts.length > 0);
+  $('#sc-flags').replaceChildren(...r.flags.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
+  $('#sc-advice').replaceChildren(...r.advice.map(a => el('li', '', a)));
+  show('#sc-copy', r.kind !== 'secret');
+  show('#sc-result', true); setText('#sc-status', r.kind === 'secret' ? 'Cleared. Nothing was saved or sent.' : ''); box.focus();
+}
+function clearSignCheck() {
+  if (!document.getElementById('sc-input')) return;
+  for (const id of ['#sc-input', '#sc-msg', '#sc-sig', '#sc-addr']) $(id).value = '';
+  scResult = null; show('#sc-result', false); show('#sc-sig-result', false); setText('#sc-status', ''); setScMode('explain');
+}
+for (const b of document.querySelectorAll('[data-sc-mode]')) b.addEventListener('click', () => setScMode(b.dataset.scMode));
+$('#sc-check').addEventListener('click', renderSignCheck);
+$('#sc-input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); renderSignCheck(); } });
+$('#sc-clear').addEventListener('click', () => { $('#sc-input').value = ''; scResult = null; show('#sc-result', false); setText('#sc-status', ''); $('#sc-input').focus(); });
+$('#sc-example').addEventListener('click', () => {
+  // A made-up request of the most common kind of theft: an unlimited USDC approval to an unknown contract.
+  const network = connection?.network || networkFor(Number($('#network-choice').value) || 84532);
+  const spender = '000000000000000000000000000000000000dead'.padStart(64, '0');
+  $('#sc-input').value = JSON.stringify({ to: network.usdc, data: `0x095ea7b3${spender}${'f'.repeat(64)}`, value: '0x0', chainId: network.id }, null, 2);
+  renderSignCheck(); setText('#sc-status', 'Example only: a made-up request of the kind scam sites send.');
+});
+$('#sc-copy').addEventListener('click', async () => {
+  const text = explainMarkdown(scResult); if (!text) return;
+  try { await navigator.clipboard.writeText(text); setText('#sc-status', 'Explanation copied (short addresses only). Paste it into a note or a support reply.'); }
+  catch { setText('#sc-status', 'Copying was blocked by the browser. Select the text above instead.'); }
+});
+$('#sc-proof').addEventListener('click', async () => {
+  const addr = $('#sc-addr').value.trim();
+  const text = proofMessage({ address: /^0x[0-9a-fA-F]{40}$/.test(addr) ? addr : '' });
+  $('#sc-msg').value = text;
+  try { await navigator.clipboard.writeText(text); setText('#sc-status', 'Message copied and filled in below. Send it to the customer; they sign it in their wallet and send back the signature.'); }
+  catch { setText('#sc-status', 'Message filled in below. Copy it from the box and send it to the customer.'); }
+});
+$('#sc-verify-btn').addEventListener('click', () => {
+  const r = checkSignature({ message: $('#sc-msg').value, signature: $('#sc-sig').value, address: $('#sc-addr').value }, signContext());
+  if (!r.ok) { if (r.secret) $('#sc-msg').value = ''; show('#sc-sig-result', false); setText('#sc-status', r.error); return; }
+  const box = $('#sc-sig-result');
+  box.className = `sc-result is-${r.matches === false ? 'danger' : 'safe'}`;
+  setText('#sc-sig-head', r.headline);
+  $('#sc-sig-notes').replaceChildren(el('li', '', `Checked as ${r.how}. Full signer address: ${r.signer}${r.label ? ` (${r.label})` : ''}.`), ...r.notes.map(n => el('li', '', n)));
+  show('#sc-sig-result', true); setText('#sc-status', ''); box.focus();
+});
+$('#sc-verify-clear').addEventListener('click', () => { for (const id of ['#sc-msg', '#sc-sig', '#sc-addr']) $(id).value = ''; show('#sc-sig-result', false); setText('#sc-status', ''); $('#sc-msg').focus(); });
 async function refreshBalances(checkSession = () => {}) {
   const current = connection, epoch = current.epoch;
   const [eth, usdc, blocked] = await Promise.allSettled([current.balance(), current.tokenBalance(), readOwnBlock(request => current.provider.request(request), current.address, current.network)]);
@@ -4050,6 +4117,7 @@ function pilotGateAction(action) {
   if (action.kind === 'decision') { selectTab('launch'); openDecision(action.key); return; }
   if (action.kind === 'drill') { drillPreferred = 'pilot'; selectTab('launch'); renderDrill(); openDrill(); return; }
   if (action.kind === 'mainnet') { selectTab('wallet'); scrollToCard('#mainnet-card'); return; }
+  if (action.kind === 'signcheck') { selectTab('wallet'); scrollToCard('#signcheck-card'); $('#sc-input')?.focus(); return; }
   if (action.kind === 'price') { checkPilotPrice(); return; }
   if (action.kind === 'reconcile') { selectTab('wallet'); scrollToCard('#portfolio-card'); return; }
   if (action.kind === 'wallet') { selectTab('wallet'); scrollToCard('#crypto-guide'); return; }

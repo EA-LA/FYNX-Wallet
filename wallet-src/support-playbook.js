@@ -113,12 +113,13 @@ export const SITUATIONS = [
   {
     id: 'unexpected-approval', urgency: 'security', title: 'Signed or approved something they did not expect',
     words: ['approved', 'approval', 'signed something', 'signature request', 'permit', 'allowance', 'spending cap', 'unlimited', 'set approval', 'connected to a site', 'connected my wallet'],
-    ask: ['the website or app they approved, and the network', 'the transaction ID if the approval was sent to the network'],
+    ask: ['the website or app they approved, and the network', 'the transaction ID if the approval was sent to the network', 'a copy of what their wallet asked them to sign (the request details, not their recovery phrase)'],
     check: [
+      'Paste what they signed into Crypto tools → Signature check: it says whether it could move money, to whom, how much and until when.',
       'An approval lets that app take the token later. The customer removes it in their own wallet app (many wallets list approvals) or on the block explorer’s token approval page, paying a small network fee.',
       'If funds already moved, switch to “Money left the wallet”.',
     ],
-    actions: [{ kind: 'lookup', label: 'Open Track confirmation ↗' }],
+    actions: [{ kind: 'signcheck', label: 'Open Signature check ↗' }, { kind: 'lookup', label: 'Open Track confirmation ↗' }],
     escalate: 'If the site used FYNX’s name or look, treat it like “Someone pretending to be FYNX” and warn the pilot group.',
     reply: () => [
       'Thank you for telling us. Please do not sign anything else from that site.',

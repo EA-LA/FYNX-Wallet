@@ -45,7 +45,7 @@ const PART_WORDS = {
     guide: 'test session setup faucet free test eth usdc start', wallet: 'connect metamask ledger extension verify ownership network',
     balance: 'balance receive qr address request amount payment deposit', send: 'send transfer pay recipient address poisoning look-alike saved wallets address book contacts',
     fees: 'fee fees gas gwei cost network fee data fee how much eth keep',
-    swap: 'swap exchange uniswap convert slippage quote result received rate', permissions: 'approval allowance revoke spend spender',
+    swap: 'swap exchange uniswap convert slippage quote result received rate', permissions: 'approval allowance revoke spend spender', signcheck: 'signature sign signing request permit permit2 typed data eip-712 sign in message what am i signing scam approval verify signature who signed prove ownership',
     track: 'track transaction hash stuck pending nonce speed up cancel replaced dropped confirmations swap result received',
     fiat: 'buy sell card bank transak checkout on-ramp', mainnet: 'real money mainnet limits switch base turn on eth in dollars price',
     portfolio: 'portfolio history transfers reconciliation register statement',

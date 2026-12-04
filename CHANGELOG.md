@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-04 22:21 UTC — [autopilot] Owner workspace: "What is this asking you to sign?" signature check
+
+- Crypto tools has a new **Signature check** card (also in the section bar and the workspace search). Paste whatever a website asks your wallet to sign and it tells you in plain words whether it can move money, who gets it, how much and until when — with a clear "Do not sign", "Check carefully" or "Looks as expected".
+- It recognises the usual ways people lose crypto: "unlimited" token approvals, gasless permits, handing over a whole NFT collection, marketplace listings that pay you nothing, look-alike sign-in pages and blind signatures. Addresses are matched against your connected wallet, your saved wallets and FYNX's own swap contracts, so a stranger's address stands out.
+- Second mode, **Who signed this message?**: paste a message and its signature to see which wallet signed it — useful in the pilot when someone needs to prove an address is theirs. A ready-to-send message for them to sign is one tap away.
+- The support playbook's "Signed or approved something they did not expect" now asks for the signing request and has an "Open Signature check" button.
+- Nothing is signed, sent or saved; the boxes clear when you sign out, and a pasted recovery phrase is refused and wiped.
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Signature check.
+
 ## 2026-12-04 18:15 UTC — [autopilot] Owner workspace: saved wallets notice which network you really use them on
 
 - Crypto tools → Step 3 Send → Your saved wallets: when every transfer FYNX can see to one of your saved wallets went over the same network (at least two confirmed sends, from this page or in your loaded history), a yellow box asks whether it is a wallet you use only there, for example an exchange deposit address.
