@@ -45,7 +45,7 @@ import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue,
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
-import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES } from './address-book.js';
+import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
 import { EMAIL_KEY, draftEmail, draftHeadline, cleanTermsUrl, cleanSignoff, cleanEmailSettings } from './pilot-email.js';
@@ -70,6 +70,8 @@ let recipientAutoOn = true;
 try { recipientAutoOn = localStorage.getItem(RCPT_AUTO_KEY) !== 'off'; } catch { recipientAutoOn = true; }
 let nameOfferFor = '';
 let lookupEntry = null; // the transaction last looked up by ID in the Track card (see renderLookup)
+// Saved wallets you said "Not now" to for a network note (Crypto tools → Send): open page only, cleared on sign-out.
+const bookDismissed = new Set();
 let queueEntry = null; // the wallet last checked in "Check the wallet's numbers" (see renderQueue)
 const selectedNetwork = () => networkFor(Number($('#network-choice').value));
 let ethPrice = null; // ETH price from the price service, this page only (see setEthPrice)
@@ -226,7 +228,7 @@ function clearWallet() {
   updateWalletControls();
 }
 function clearPrivateWorkspace() {
-  journal.clear(); lookupEntry = null; $('#lookup-result').replaceChildren(); show('#lookup-result', false); queueEntry = null; $('#queue-result').replaceChildren(); show('#queue-result', false); $('#queue-wallet').value = ''; setText('#queue-status', ''); $('#transaction-journal').replaceChildren(); $('#tx-auto').checked = false; autoLastRun = null; setText('#tx-auto-status', ''); show('#tx-batch', false); setText('#lookup-status', ''); setText('#provider-message', ''); checkoutReady = false;
+  journal.clear(); bookDismissed.clear(); lookupEntry = null; $('#lookup-result').replaceChildren(); show('#lookup-result', false); queueEntry = null; $('#queue-result').replaceChildren(); show('#queue-result', false); $('#queue-wallet').value = ''; setText('#queue-status', ''); $('#transaction-journal').replaceChildren(); $('#tx-auto').checked = false; autoLastRun = null; setText('#tx-auto-status', ''); show('#tx-batch', false); setText('#lookup-status', ''); setText('#provider-message', ''); checkoutReady = false;
   session = null; connection?.close(); connection = null; clearWallet(); clearDashboard();
   waitlistCursor = null; waitlistEmail = ''; waitlistTotal = 0; waitlistRecords.clear();
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
@@ -1058,8 +1060,8 @@ $('#rcpt-name-input').addEventListener('keydown', event => {
 // choose a recipient from your own records instead of a transaction history. Choosing only fills in the address box;
 // the recipient check and the transfer review run as for a typed address. Names stay in this browser (same store as
 // the names in Portfolio & history and the "name this wallet" offer after a confirmed transfer).
-let bookOpen = false, bookUndo = null;
-function bookContext() { return { ...recipientContext(), journal: [...journal.values()], query: $('#book-query')?.value || '' }; }
+let bookOpen = false, bookUndo = null, bookSuggestion = null;
+function bookContext() { return { ...recipientContext(), historyChainId: lastHistory?.chainId ?? null, journal: [...journal.values()], query: $('#book-query')?.value || '' }; }
 function renderBook() {
   const list = $('#book-list'); if (!list) return;
   const ctx = bookContext(), all = bookEntries({ ...ctx, query: '' }), shown = ctx.query ? bookEntries(ctx) : all;
@@ -1080,13 +1082,39 @@ function renderBook() {
   show('#book-more', Boolean($('#book-more').textContent));
   $('#book-manage').setAttribute('aria-expanded', String(bookOpen)); show('#book-panel', bookOpen);
   if (bookOpen) renderBookManage(all);
+  renderBookSuggestion(ctx);
 }
+// One offer at a time (wallet-src/address-book.js networkSuggestions): a saved wallet without a network note whose
+// confirmed sends all went over one network. "Note it" saves the same note as the "Used on" choice; nothing else changes.
+function renderBookSuggestion(ctx) {
+  const box = $('#book-suggest'); if (!box) return;
+  bookSuggestion = networkSuggestions(ctx, bookDismissed)[0] || null;
+  show('#book-suggest', Boolean(bookSuggestion));
+  if (!bookSuggestion) return;
+  setText('#book-suggest-text', suggestionText(bookSuggestion));
+  $('#book-suggest-yes').textContent = `Note “only on ${bookSuggestion.netName}”`;
+}
+$('#book-suggest-yes').addEventListener('click', () => {
+  const s = bookSuggestion; if (!s) return;
+  const result = setWalletNetwork(walletNames, s.key, s.net);
+  if (result.error) { setText('#book-status', result.error); return; }
+  walletNames = result.labels; const saved = saveWalletNames(); afterBookChange();
+  setText('#book-status', `Noted: “${s.label}” is used only on ${s.netName}${saved ? '' : ' (until you reload: this browser blocked saving)'}. Change it any time under Add or manage → Rename.`);
+  ($('#book-suggest:not([hidden]) #book-suggest-yes') || $('#book-manage')).focus();
+});
+$('#book-suggest-no').addEventListener('click', () => {
+  const s = bookSuggestion; if (!s) return;
+  bookDismissed.add(s.key); afterBookChange();
+  setText('#book-status', `Left “${s.label}” as used on every network.`);
+  ($('#book-suggest:not([hidden]) #book-suggest-no') || $('#book-manage')).focus();
+});
 function renderBookManage(all) {
   const list = $('#book-manage-list'); list.replaceChildren();
   for (const e of all) {
     const li = el('li', e.lookalike ? 'is-twin' : '');
     const text = el('div', 'book-manage-text'); text.append(el('strong', '', e.label), el('code', 'book-addr', e.grouped));
     if (e.net) text.append(el('span', 'book-net-note', `Used only on ${e.netName}`));
+    if (e.usedOn) text.append(el('span', 'book-used', e.usedOn));
     if (e.lookalike) text.append(el('span', 'book-warn', `Shares the first ${e.lookalike.start} and last ${e.lookalike.end} characters with “${e.lookalike.label}” (${e.lookalike.short}). One of them may be a look-alike: check both with the receiving wallet and forget the wrong one.`));
     const actions = el('div', 'book-actions');
     const rename = el('button', 'text-button', 'Rename'); rename.type = 'button';

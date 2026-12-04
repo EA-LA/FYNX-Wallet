@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-04 18:15 UTC — [autopilot] Owner workspace: saved wallets notice which network you really use them on
+
+- Crypto tools → Step 3 Send → Your saved wallets: when every transfer FYNX can see to one of your saved wallets went over the same network (at least two confirmed sends, from this page or in your loaded history), a yellow box asks whether it is a wallet you use only there, for example an exchange deposit address.
+- "Note “only on Base”" (or Base Sepolia / Ethereum Sepolia) saves that note in one tap. From then on, choosing that wallet on another network gives the "Careful" warning before you send. "Not now" hides the question until you sign in again.
+- Under "Add or manage", each saved wallet now says where you have sent to it, for example "Sent on Base Sepolia 3× · Base 1×".
+- Nothing is sent or changed by this; your transfer review and limits are exactly the same.
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Step 3.
+
 ## 2026-12-04 14:16 UTC — [autopilot] Owner workspace: saved wallets remember which network they belong to
 
 - In Crypto tools → Step 3 Send → "Add or manage", each saved wallet now has a "Used on" choice: every network, or only Base Sepolia, Ethereum Sepolia or Base. Useful for exchange deposit addresses and smart-account wallets, which often work on one network only.

@@ -37,6 +37,7 @@ export function bookEntries(ctx = {}) {
   const labels = cleanLabels(ctx.labels), here = confirmedSends(ctx.journal, ctx.chainId);
   const wallets = knownWallets({ own: ctx.own, labels, transfers: ctx.transfers, register: ctx.register });
   const keys = Object.keys(labels);
+  const used = sendNetworks({ journal: ctx.journal, transfers: ctx.transfers, historyChainId: ctx.historyChainId });
   const entries = keys.map(key => {
     const w = wallets.get(key) || {}, h = here.get(key);
     const historyAt = w.last && w.sent ? Date.parse(w.last) : 0;
@@ -48,7 +49,7 @@ export function bookEntries(ctx = {}) {
     // A wallet noted as "only on" another network than the one Send uses: still listed, but last and marked.
     const net = labels[key].net ?? null, chainId = netOf(ctx.chainId);
     return {
-      net, netName: net ? NETWORK_NAMES[net] : '', offNetwork: Boolean(net && chainId && net !== chainId),
+      net, netName: net ? NETWORK_NAMES[net] : '', usedOn: usedOnText(used.get(key)), offNetwork: Boolean(net && chainId && net !== chainId),
       address, key, label: labels[key].label, short: shortAddr(address), grouped: grouped(address), own: Boolean(w.own),
       sentHere: h?.count || 0, sentHistory: w.sent || 0, lastSent, namedAt: labels[key].at || 0,
       lookalike: twin ? { label: labels[twin].label, short: shortAddr(checksum(twin)), start: ends.start, end: ends.end } : null
@@ -91,6 +92,55 @@ export function networkWarning(labels, address, chainId) {
   const key = String(address || '').toLowerCase(), value = cleanLabels(labels)[key], chain = netOf(chainId);
   if (!value?.net || !chain || value.net === chain) return null;
   return { tone: 'warn', text: `You saved “${value.label}” as a wallet you use only on ${NETWORK_NAMES[value.net]}, and this transfer is on ${NETWORK_NAMES[chain]}. The same address on another network may not be a wallet you control there (an exchange deposit address or a smart-account wallet often exists on one network only). Switch networks, or check the receiving wallet supports ${NETWORK_NAMES[chain]}.` };
+}
+
+// The networks each address was really sent to: confirmed sends from this page (any network: journal items
+// { hash, to, network: { id }, result: { status } }) plus outgoing transfers in the loaded history (one network:
+// historyChainId). A transfer seen in both is counted once (same transaction ID).
+// Returns Map<lower address, Map<chainId, count>>.
+export function sendNetworks({ journal = [], transfers = [], historyChainId = null } = {}) {
+  const out = new Map(), seen = new Set();
+  const add = (to, chainId, hash) => {
+    const net = netOf(chainId);
+    if (!net || typeof to !== 'string' || !ADDRESS.test(to)) return;
+    const id = typeof hash === 'string' && hash ? `${net}:${hash.toLowerCase()}` : null;
+    if (id) { if (seen.has(id)) return; seen.add(id); }
+    const key = to.toLowerCase(), nets = out.get(key) || new Map();
+    nets.set(net, (nets.get(net) || 0) + 1); out.set(key, nets);
+  };
+  for (const i of journal || []) if (i && i.result?.status === 'confirmed') add(i.to, i.network?.id, i.hash);
+  for (const t of transfers || []) if (t && t.direction === 'out') add(t.other, historyChainId, t.hash);
+  return out;
+}
+// "Sent on Base Sepolia 3× · Base 1×" in network order (most used first).
+export function usedOnText(nets) {
+  const list = [...(nets instanceof Map ? nets : new Map()).entries()].sort((a, b) => b[1] - a[1] || LABEL_NETWORKS.indexOf(a[0]) - LABEL_NETWORKS.indexOf(b[0]));
+  return list.length ? `Sent on ${list.map(([n, c]) => `${NETWORK_NAMES[n]} ${c}×`).join(' · ')}` : '';
+}
+export const SUGGEST_MIN_SENDS = 2;
+// Saved wallets without a "Used on" note whose sends (at least two) all went over one network: FYNX offers to note
+// it, so a later transfer on another network gets the "Careful" warning. Your own connected wallet is left out (you
+// control it on every network), and so is anything you said "Not now" to (dismissed: Set of lower addresses).
+// ctx: { labels, journal, transfers, historyChainId, own: [addresses] }. Returns the most-sent first:
+// [{ key, address, label, short, net, netName, count }].
+export function networkSuggestions(ctx = {}, dismissed = new Set()) {
+  const labels = cleanLabels(ctx.labels), used = sendNetworks(ctx);
+  const own = new Set((ctx.own || []).filter(a => typeof a === 'string').map(a => a.toLowerCase()));
+  const out = [];
+  for (const [key, value] of Object.entries(labels)) {
+    if (value.net || own.has(key) || dismissed?.has?.(key)) continue;
+    const nets = used.get(key);
+    if (!nets || nets.size !== 1) continue;
+    const [[net, count]] = [...nets.entries()];
+    if (count < SUGGEST_MIN_SENDS) continue;
+    const address = checksum(key);
+    out.push({ key, address, label: value.label, short: shortAddr(address), net, netName: NETWORK_NAMES[net], count });
+  }
+  return out.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+// The offer in plain words.
+export function suggestionText(s) {
+  return `Every send to “${s.label}” (${s.short}) that FYNX can see went over ${s.netName} (${s.count} confirmed). If it is a wallet you use only there, for example an exchange deposit address, note it, so a transfer on another network warns you first.`;
 }
 
 // Save a new wallet (or rename one) from the "Add a wallet" form. The address goes through the same recipient check as
