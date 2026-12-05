@@ -11,7 +11,7 @@
 //
 // Pure: no network, no storage. Nothing here signs, sends, approves or saves anything. Smart-contract wallets
 // (EIP-1271) cannot be checked offline, which the result says.
-import { Interface, getAddress, verifyMessage, verifyTypedData, toUtf8String, getBytes, TypedDataEncoder } from 'ethers';
+import { Interface, AbiCoder, getAddress, verifyMessage, verifyTypedData, toUtf8String, getBytes, TypedDataEncoder } from 'ethers';
 import { NETWORKS } from '../firebase-wallet/functions/networks.js';
 import { looksSecret } from './launch-tracker.js';
 
@@ -39,7 +39,32 @@ const ERC = new Interface([
   'function multicall(uint256 deadline,bytes[] data)',
   'function multicall(bytes[] data)',
   'function unwrapWETH9(uint256 amountMinimum,address recipient)',
+  // Uniswap Universal Router (what the Uniswap app and many wallets send for a swap).
+  'function execute(bytes commands,bytes[] inputs,uint256 deadline)',
+  'function execute(bytes commands,bytes[] inputs)',
+  // Permit2's own functions: removing permissions, cancelling signatures, using a permission.
+  'function lockdown((address token,address spender)[] approvals)',
+  'function invalidateNonces(address token,address spender,uint48 newNonce)',
+  'function invalidateUnorderedNonces(uint256 wordPos,uint256 mask)',
+  'function transferFrom(address from,address to,uint160 amount,address token)',
 ]);
+
+// Official Uniswap Universal Router addresses on the networks FYNX knows, from Uniswap's v4 deployments page
+// (developers.uniswap.org/docs/protocols/v4/deployments, read 2026-12-05). Older router versions are not listed, so
+// they show as "not a router FYNX knows" — a caution, never a block.
+export const UNIVERSAL_ROUTERS = Object.freeze({
+  1: { name: 'Ethereum', routers: { '2.0': '0x66a9893cc07d91d95644aedd05d03f95e1dba8af', '2.1.1': '0x4c82d1fbfe28c977cbb58d8c7ff8fcf9f70a2cca', '2.1.2': '0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85' } },
+  8453: { name: 'Base', routers: { '2.0': '0x6ff5693b99212da76ad316178a184ab56d299b43', '2.1.1': '0xfdf682f51fe81aa4898f0ae2163d8a55c127fbc7', '2.1.2': '0xd6145b2D3F379919E8CdEda7B97e37c4b2Ca9c40' } },
+  11155111: { name: 'Ethereum Sepolia', routers: { '2.0': '0x3A9D48AB9751398BbFa63ad67599Bb04e4BdF98b', '2.1.1': '0x7dfd4f31be6814d2906bde155c3e1b146eac1468', '2.1.2': '0x7E4f6c5e954Da5c61B3423D81E2277431Ac043f3' } },
+  84532: { name: 'Base Sepolia', routers: { '2.0': '0x492e6456d9528771018deb9e87ef7750ef184104', '2.1.2': '0x8702463e73f74d0b6765aBceb314Ef07aCb92650' } },
+});
+// Universal Router conventions: recipient 0x…01 = whoever sends the transaction, 0x…02 = the router itself (held
+// for the next step); an amount of 2^255 = "everything the router holds at that point"; token 0x0 = ETH.
+const UR_SENDER = '0x0000000000000000000000000000000000000001';
+const UR_SELF = '0x0000000000000000000000000000000000000002';
+const UR_BALANCE = 1n << 255n;
+// Fees above this many basis points (1 bp = 0.01%) are called out as higher than usual.
+export const HIGH_FEE_BIPS = 100n;
 
 const lower = a => (typeof a === 'string' && ADDRESS.test(a) ? a.toLowerCase() : null);
 export const shortAddr = a => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '');
@@ -66,8 +91,23 @@ export function knownAddresses({ own = null, saved = [] } = {}) {
     add(n.weth, 'the wrapped ETH (WETH) contract', 'token');
   }
   add(PERMIT2, 'Uniswap Permit2 (a shared approval contract many apps use)', 'permit2');
+  for (const [id, { name, routers }] of Object.entries(UNIVERSAL_ROUTERS)) {
+    for (const [version, address] of Object.entries(routers)) {
+      const k = lower(address);
+      if (k && !map.has(k)) map.set(k, { label: `the Uniswap Universal Router ${version} (${name})`, kind: 'uniswap', chainId: Number(id) });
+    }
+  }
   return map;
 }
+
+// Decimals the owner typed for a token FYNX does not know (Signature check → "Token decimals"), or null.
+export function cleanDecimals(value) {
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  if (!/^\d{1,2}$/.test(s) || Number(s) > 36) return undefined;
+  return Number(s);
+}
+let typedDecimals = null;
 
 // Token name and decimals for a contract address on any supported network (USDC and WETH only).
 export function tokenInfo(address) {
@@ -85,6 +125,8 @@ function amountText(units, token) {
   if (units >= UNLIMITED_FROM) return `no limit (everything ${token ? `of this ${tokenInfo(token)?.symbol || 'token'}` : 'it holds'})`;
   const info = tokenInfo(token);
   if (info) return `${unitsText(units, info.decimals)} ${info.symbol}${info.testnet ? ' (test token)' : ''}`;
+  if (lower(token) === ZERO) return `${unitsText(units, 18)} ETH`;
+  if (typedDecimals !== null && token) return `${unitsText(units, typedDecimals)} of the token at ${shortAddr(checksum(token))} (using the ${typedDecimals} decimals you entered)`;
   return `${units.toLocaleString('en-US')} units of the token at ${shortAddr(checksum(token || ''))} (FYNX does not know its decimals)`;
 }
 
@@ -142,7 +184,7 @@ function explainCall(data, to, value, ctx, now) {
     const r = RESULT('transaction', rcpt.known ? 'safe' : 'caution', 'Sends tokens now', `Sends ${amountText(a.amount, token)} from your wallet to ${rcpt.text}.`);
     r.facts.push(['Token', who(token, known).text], ['Amount', amountText(a.amount, token)], ['Recipient', rcpt.text]);
     if (!rcpt.known) { flag(r, 'caution', 'The recipient is not one of your saved wallets. Compare every character with your own records, not with your history.'); }
-    if (rcpt.kind === 'token' || rcpt.kind === 'fynx') { flag(r, 'danger', 'The recipient is a contract, not a person: tokens sent there are usually lost.'); raise(r, 'danger'); }
+    if (['token', 'fynx', 'uniswap', 'permit2'].includes(rcpt.kind)) { flag(r, 'danger', 'The recipient is a contract, not a person: tokens sent there are usually lost.'); raise(r, 'danger'); }
     return r;
   }
   if (sig === 'approve(address,uint256)' || sig === 'increaseAllowance(address,uint256)') {
@@ -225,7 +267,188 @@ function explainCall(data, to, value, ctx, now) {
     if (unknownParts) { flag(r, 'caution', `It also does ${unknownParts} other thing(s) FYNX cannot read.`); raise(r, 'caution'); }
     return r;
   }
+  if (name === 'execute') return explainUniversal(a, to, value, target, ctx, now);
+  if (name === 'lockdown' || name === 'invalidateNonces' || name === 'invalidateUnorderedNonces' || sig === 'transferFrom(address,address,uint160,address)') return explainPermit2Call(name, sig, a, to, target, known);
   return RESULT('transaction', 'caution', 'A contract action', `Calls ${sig} on ${target.text}.`);
+}
+
+// ---------- Permit2's own functions ----------
+function explainPermit2Call(name, sig, a, to, target, known) {
+  let r;
+  if (name === 'lockdown') {
+    const pairs = [...a.approvals];
+    r = RESULT('transaction', 'safe', 'Removes Permit2 permissions', `Takes away ${pairs.length} Permit2 permission(s) at once: the spender(s) below can no longer take these tokens.`);
+    for (const p of pairs.slice(0, 10)) r.facts.push(['Token', who(p.token, known).text], ['Spender loses access', who(p.spender, known).text]);
+    if (pairs.length > 10) r.facts.push(['And', `${pairs.length - 10} more`]);
+    r.advice.push('This is a safe clean-up. Afterwards, check Spending permissions: Permit2 itself may still hold a normal approval for the token, which is expected.');
+  } else if (name === 'invalidateNonces') {
+    r = RESULT('transaction', 'safe', 'Cancels unused Permit2 signatures', `Any Permit2 permission you signed earlier for ${who(a.token, known).text} and spender ${who(a.spender, known).text} that has not been used yet stops working.`);
+    r.facts.push(['Token', who(a.token, known).text], ['Spender', who(a.spender, known).text]);
+  } else if (name === 'invalidateUnorderedNonces') {
+    r = RESULT('transaction', 'safe', 'Cancels one-time Permit2 signatures', 'Cancels one-time Permit2 transfer signatures you made earlier and that nobody has used yet. It moves nothing.');
+  } else {
+    const from = who(a.from, known), rcpt = who(a.to, known);
+    r = RESULT('transaction', 'caution', 'Moves tokens using a Permit2 permission', `Moves ${amountText(a.amount, a.token)} from ${from.text} to ${rcpt.text}, using a Permit2 permission given earlier.`);
+    r.facts.push(['Token', who(a.token, known).text], ['From', from.text], ['To', rcpt.text], ['Amount', amountText(a.amount, a.token)]);
+    if (from.kind === 'own' && !rcpt.known) { flag(r, 'danger', 'It takes tokens out of your wallet to an unknown address.'); raise(r, 'danger'); }
+  }
+  r.facts.unshift(['Contract', target.text]);
+  if (lower(to) && lower(to) !== PERMIT2) { flag(r, 'caution', 'These are Permit2 functions, but the contract is not Permit2. Make sure the app is the one you opened.'); raise(r, 'caution'); }
+  return r;
+}
+
+// ---------- Uniswap Universal Router ----------
+const T = { addr: 'address', u: 'uint256', bytes: 'bytes', bool: 'bool' };
+const SWAP = [T.addr, T.u, T.u, T.bytes, T.bool];
+const UR_COMMANDS = {
+  0x00: ['v3-in', SWAP], 0x01: ['v3-out', SWAP],
+  0x02: ['permit2-take', [T.addr, T.addr, T.u]],
+  0x03: ['permit2-batch', ['((address token,uint160 amount,uint48 expiration,uint48 nonce)[] details,address spender,uint256 sigDeadline)', T.bytes]],
+  0x04: ['sweep', [T.addr, T.addr, T.u]], 0x05: ['transfer', [T.addr, T.addr, T.u]], 0x06: ['fee', [T.addr, T.addr, T.u]],
+  0x08: ['v2-in', [T.addr, T.u, T.u, 'address[]', T.bool]], 0x09: ['v2-out', [T.addr, T.u, T.u, 'address[]', T.bool]],
+  0x0a: ['permit2-permit', ['((address token,uint160 amount,uint48 expiration,uint48 nonce) details,address spender,uint256 sigDeadline)', T.bytes]],
+  0x0b: ['wrap', [T.addr, T.u]], 0x0c: ['unwrap', [T.addr, T.u]],
+  0x0d: ['permit2-take-batch', ['(address from,address to,uint160 amount,address token)[]']],
+  0x0e: ['balance-check', [T.addr, T.addr, T.u]],
+  0x10: ['v4', null],
+};
+const UR_OTHER = { 0x11: 'a Uniswap v3 position permission', 0x12: 'a Uniswap v3 position change', 0x13: 'creating a Uniswap v4 pool', 0x14: 'a Uniswap v4 position change' };
+
+// Uniswap v3 path: token (20 bytes), then fee (3 bytes) + token (20 bytes) per hop.
+export function decodeV3Path(hex) {
+  const h = String(hex || '').replace(/^0x/, '').toLowerCase();
+  if (h.length < 40 || (h.length - 40) % 46 !== 0) return null;
+  const tokens = [`0x${h.slice(0, 40)}`], fees = [];
+  for (let i = 40; i < h.length; i += 46) { fees.push(parseInt(h.slice(i, i + 6), 16)); tokens.push(`0x${h.slice(i + 6, i + 46)}`); }
+  return { tokens, fees };
+}
+
+const tokenName = t => (lower(t) === ZERO ? 'ETH' : tokenInfo(t)?.symbol || shortAddr(checksum(t)));
+const feeText = f => `${(f / 10000).toLocaleString('en-US', { maximumFractionDigits: 4 })}% pool`;
+
+function urWho(address, known) {
+  const k = lower(address);
+  if (k === UR_SENDER) return { text: 'you (the wallet that sends this transaction)', known: true, kind: 'self' };
+  if (k === UR_SELF) return { text: 'the router itself, for the next step', known: true, kind: 'router' };
+  return who(address, known);
+}
+const urAmount = (units, token, what = 'what the router holds at that point') => (units === UR_BALANCE ? `everything (${what})` : amountText(units, token));
+
+// Reads the router's command list into plain steps, then sums it up: what you pay, what you get at least and where it
+// goes, fees taken, permissions included. Pure; never rounds amounts.
+export function readUniversal(commandsHex, inputs) {
+  const bytes = String(commandsHex || '').replace(/^0x/, '');
+  const coder = AbiCoder.defaultAbiCoder();
+  const steps = [];
+  for (let i = 0; i < bytes.length / 2; i++) {
+    const raw = parseInt(bytes.slice(i * 2, i * 2 + 2), 16), type = raw & 0x3f, mayFail = Boolean(raw & 0x80);
+    const def = UR_COMMANDS[type];
+    if (!def) { steps.push({ kind: 'other', code: type, mayFail, what: UR_OTHER[type] || null }); continue; }
+    if (!def[1]) { steps.push({ kind: def[0], code: type, mayFail }); continue; }
+    try { steps.push({ kind: def[0], code: type, mayFail, args: coder.decode(def[1], inputs[i] ?? '0x') }); }
+    catch { steps.push({ kind: 'unreadable', code: type, mayFail }); }
+  }
+  return steps;
+}
+
+function explainUniversal(a, to, value, target, ctx, now) {
+  const known = ctx.known;
+  const inputs = [...a.inputs];
+  const steps = readUniversal(a.commands, inputs);
+  const r = RESULT('transaction', 'safe', 'A Uniswap swap', '');
+  const lines = [], pays = [], gets = [], fees = [];
+  let unknown = 0, swaps = 0, lastOut = null, permits = 0;
+  const routerKnown = target.kind === 'uniswap';
+  for (const [n, s] of steps.entries()) {
+    const label = `Step ${n + 1}${s.mayFail ? ' (allowed to fail)' : ''}`;
+    const x = s.args;
+    if (s.kind === 'v3-in' || s.kind === 'v3-out' || s.kind === 'v2-in' || s.kind === 'v2-out') {
+      swaps++;
+      const v3 = s.kind.startsWith('v3'), exactIn = s.kind.endsWith('-in');
+      let tokens, fees3 = [];
+      if (v3) { const p = decodeV3Path(x[3]); if (!p) { lines.push([label, 'A swap whose route FYNX cannot read']); unknown++; continue; } tokens = p.tokens; fees3 = p.fees; if (!exactIn) { tokens = [...tokens].reverse(); fees3 = [...fees3].reverse(); } }
+      else tokens = [...x[3]];
+      const tin = tokens[0], tout = tokens[tokens.length - 1];
+      const route = tokens.map(tokenName).join(' → ') + (fees3.length ? ` (${fees3.map(feeText).join(', ')})` : ' (Uniswap v2 pool)');
+      const rcpt = urWho(x[0], known);
+      const payText = exactIn ? urAmount(x[1], tin, 'the output of the step before') : `at most ${amountText(x[2], tin)}`;
+      const getText = exactIn ? `at least ${amountText(x[2], tout)}` : `exactly ${amountText(x[1], tout)}`;
+      lines.push([label, `Swap ${route}: pay ${payText}, get ${getText}, sent to ${rcpt.text}`]);
+      if (x[4]) pays.push(exactIn ? urAmount(x[1], tin, 'the output of the step before') : `at most ${amountText(x[2], tin)}`);
+      lastOut = { token: tout, min: exactIn ? x[2] : x[1], to: x[0], rcpt };
+    } else if (s.kind === 'wrap') {
+      lines.push([label, `Turn ${urAmount(x[1], ZERO, 'all the ETH sent with it')} into WETH for ${urWho(x[0], known).text}`]);
+    } else if (s.kind === 'unwrap' || s.kind === 'sweep') {
+      const token = s.kind === 'unwrap' ? ZERO : x[0], rcpt = urWho(s.kind === 'unwrap' ? x[0] : x[1], known), min = s.kind === 'unwrap' ? x[1] : x[2];
+      lines.push([label, `${s.kind === 'unwrap' ? 'Turn WETH back into ETH and send' : `Send what is left of ${tokenName(token)}`} to ${rcpt.text} — at least ${amountText(min, token)}`]);
+      if (lastOut && (s.kind === 'unwrap' ? tokenInfo(lastOut.token)?.symbol === 'WETH' : lower(token) === lower(lastOut.token))) {
+        lastOut = { token, min: min > lastOut.min ? min : lastOut.min, to: s.kind === 'unwrap' ? x[0] : x[1], rcpt };
+      } else if (rcpt.kind !== 'self' && !rcpt.known && min > 0n) gets.push(`${amountText(min, token)} to ${rcpt.text}`);
+    } else if (s.kind === 'fee') {
+      const bips = x[2], rcpt = urWho(x[1], known);
+      fees.push({ bips, rcpt });
+      lines.push([label, `Fee: ${(Number(bips) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}% of the ${tokenName(x[0])} to ${rcpt.text}`]);
+    } else if (s.kind === 'transfer') {
+      const rcpt = urWho(x[1], known);
+      lines.push([label, `Pay ${urAmount(x[2], x[0])} to ${rcpt.text}`]);
+      if (rcpt.kind !== 'self' && rcpt.kind !== 'own') gets.push(`${urAmount(x[2], x[0])} to ${rcpt.text}`);
+    } else if (s.kind === 'permit2-permit' || s.kind === 'permit2-batch') {
+      permits++;
+      const [permit] = x, list = s.kind === 'permit2-batch' ? [...permit.details] : [permit.details], sp = urWho(permit.spender, known);
+      for (const d of list) {
+        const until = untilText(d.expiration, now), unlimited = d.amount >= UNLIMITED_FROM;
+        lines.push([label, `Uses your Permit2 signature: ${sp.text} may take ${amountText(d.amount, d.token)} until ${until.text}`]);
+        if (unlimited) { flag(r, 'caution', `The Permit2 permission inside has no limit on ${tokenName(d.token)}. The Uniswap app often asks for this; you can revoke it later in Spending permissions.`); raise(r, 'caution'); }
+        if (until.long) { flag(r, 'caution', `The Permit2 permission for ${tokenName(d.token)} stays valid for ${LONG_DAYS} days or more.`); raise(r, 'caution'); }
+      }
+      if (lower(permit.spender) !== lower(to) && sp.kind !== 'uniswap') { flag(r, 'danger', 'The Permit2 permission inside goes to a different contract than the router you are calling. That is how a fake swap steals tokens.'); raise(r, 'danger'); }
+    } else if (s.kind === 'permit2-take' || s.kind === 'permit2-take-batch') {
+      const list = s.kind === 'permit2-take' ? [{ token: x[0], to: x[1], amount: x[2] }] : [...x[0]];
+      for (const t of list) {
+        const rcpt = urWho(t.to, known);
+        lines.push([label, `Take ${amountText(t.amount, t.token)} from your wallet through Permit2, to ${rcpt.text}`]);
+        pays.push(amountText(t.amount, t.token));
+        if (rcpt.kind !== 'router' && lower(t.to) !== lower(to)) { flag(r, 'danger', `Tokens taken from your wallet go straight to ${rcpt.text}, not into the swap.`); raise(r, 'danger'); }
+      }
+    } else if (s.kind === 'balance-check') {
+      lines.push([label, `Stop the whole transaction unless ${urWho(x[0], known).text} holds at least ${amountText(x[2], x[1])} at this point`]);
+    } else if (s.kind === 'v4') {
+      swaps++; unknown++;
+      lines.push([label, 'A Uniswap v4 swap (FYNX cannot read its tokens or amounts yet)']);
+    } else {
+      unknown++;
+      lines.push([label, s.kind === 'unreadable' ? `Command ${s.code} with data FYNX cannot read` : `Command ${s.code}${s.what ? `: ${s.what}` : ''} (not read by FYNX)`]);
+    }
+  }
+  if (value > 0n) pays.unshift(`${unitsText(value, 18)} ETH sent with it`);
+  // Summary
+  const out = lastOut;
+  const outWho = out ? out.rcpt : null;
+  if (!swaps) { r.verdict = 'A Uniswap router transaction'; r.what = `${steps.length} step(s) on ${target.text}, without a swap FYNX can read.`; raise(r, 'caution'); }
+  else if (out) r.what = `Swaps ${pays.length ? pays.join(' + ') : 'tokens'} for at least ${amountText(out.min, out.token)}, sent to ${outWho.text}.`;
+  else r.what = `A swap on ${target.text} that FYNX can only partly read.`;
+  r.facts.push(['Router', target.text]);
+  if (pays.length) r.facts.push(['You pay', pays.join(' + ')]);
+  if (out) r.facts.push(['You get at least', amountText(out.min, out.token)], ['Paid to', outWho.text]);
+  for (const f of fees) r.facts.push(['Fee taken', `${(Number(f.bips) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}% to ${f.rcpt.text}`]);
+  if (a.length === 3) { const until = untilText(a.deadline, now); r.facts.push(['Must happen before', until.text]); if (until.past) { flag(r, 'caution', 'The deadline has already passed: this transaction will fail if sent now (you would still pay the network fee).'); raise(r, 'caution'); } }
+  r.facts.push(...lines);
+  if (!routerKnown) { flag(r, 'caution', 'This is the Universal Router format, but the contract is not one of the official Uniswap Universal Routers FYNX knows. Copies of this format are used by fake swap sites.'); raise(r, 'caution'); }
+  if (out) {
+    if (outWho.kind === 'router') { flag(r, 'danger', 'The swapped tokens stay in the router and nothing sends them on to you: anyone could take them.'); raise(r, 'danger'); }
+    else if (!outWho.known) { flag(r, 'danger', 'The swapped tokens go to an address that is not yours.'); raise(r, 'danger'); }
+    else if (outWho.kind !== 'self' && outWho.kind !== 'own') { flag(r, 'caution', 'The swapped tokens do not go to the wallet that sends the transaction.'); raise(r, 'caution'); }
+    if (out.min === 0n) { flag(r, 'danger', 'There is no minimum: you could receive almost nothing. FYNX always sets one.'); raise(r, 'danger'); }
+  }
+  for (const g of gets) { flag(r, 'danger', `It also sends ${g}.`); raise(r, 'danger'); }
+  for (const f of fees) {
+    if (f.bips > HIGH_FEE_BIPS) { flag(r, f.bips > 500n ? 'danger' : 'caution', `The fee is ${(Number(f.bips) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}% — higher than the fraction of a percent apps usually take.`); raise(r, f.bips > 500n ? 'danger' : 'caution'); }
+    else flag(r, 'info', 'Apps sometimes take a small fee this way. It is shown in your wallet as part of the swap.');
+  }
+  if (unknown) { flag(r, 'caution', `${unknown} step(s) FYNX cannot read fully. Check them in your wallet.`); raise(r, 'caution'); }
+  if (permits) r.advice.push('After the swap, check Spending permissions and remove the Permit2 permission if you do not swap often.');
+  r.advice.push('Compare the amounts with what the app showed you before you pressed Swap. If they differ, reject it.');
+  return r;
 }
 
 function explainUnknownMulticall(to, value, target, now, a, name) {
@@ -252,7 +475,7 @@ function explainTransaction(tx, ctx, now) {
     if (rcpt.kind === 'token') { flag(r, 'danger', 'The recipient is a token contract: ETH sent there is usually lost.'); raise(r, 'danger'); }
   } else {
     r = explainCall(data, to, value, ctx, now);
-    if (value > 0n && !r.facts.some(f => /ETH/.test(f[0]) || /ETH$/.test(f[1]))) r.facts.push(['ETH sent with it', `${unitsText(value, 18)} ETH`]);
+    if (value > 0n && !r.facts.some(f => /ETH/.test(f[0]) || /ETH( |$)/.test(f[1]))) r.facts.push(['ETH sent with it', `${unitsText(value, 18)} ETH`]);
   }
   networkLine(r, tx.chainId !== undefined ? Number(BigInt(tx.chainId)) : null, ctx);
   return r;
@@ -351,8 +574,15 @@ function decodeHexMessage(hex) {
 function parseJson(text) { try { return JSON.parse(text); } catch { return undefined; } }
 
 export function explainRequest(raw, ctx = {}, now = Date.now()) {
+  const before = typedDecimals;
+  const d = cleanDecimals(ctx.decimals);
+  typedDecimals = d === undefined ? null : d;
+  try { return explainRequestInner(raw, ctx, now); } finally { typedDecimals = before; }
+}
+
+function explainRequestInner(raw, ctx, now) {
   const text = String(raw ?? '').trim();
-  const c = { chainId: ctx.chainId ?? null, known: ctx.known instanceof Map ? ctx.known : knownAddresses(ctx) };
+  const c = { chainId: ctx.chainId ?? null, known: ctx.known instanceof Map ? ctx.known : knownAddresses(ctx), decimals: ctx.decimals ?? null };
   if (!text) return RESULT('empty', 'info', '', '');
   if (text.length > MAX_INPUT) return RESULT('unknown', 'caution', 'Too long to check', `Paste at most ${MAX_INPUT.toLocaleString('en-US')} characters.`);
   if (looksSecret(text) || /^[0-9a-fA-F]{64}$/.test(text)) {
@@ -444,4 +674,16 @@ export function proofMessage({ address = '', reference = '', date = new Date().t
   const a = lower(address);
   const ref = String(reference || '').replace(/[^\w\- #]/g, '').slice(0, 40).trim();
   return [`I confirm that I control the wallet ${a ? getAddress(a) : '[your wallet address]'}.`, `FYNX support request${ref ? ` ${ref}` : ''}, ${date}.`, 'This signature does not approve any payment.'].join('\n');
+}
+
+// "Try an example" → a made-up request of the kind fake swap sites send: a real Universal Router address on the
+// chosen network, a USDC → WETH swap paid to someone else with no minimum. No price is implied (minimum is zero).
+export function universalExample(chainId, now = Date.now()) {
+  const id = UNIVERSAL_ROUTERS[chainId] && NETWORKS[chainId]?.weth ? Number(chainId) : 84532;
+  const n = NETWORKS[id], router = UNIVERSAL_ROUTERS[id].routers['2.0'];
+  const coder = AbiCoder.defaultAbiCoder();
+  const path = `0x${n.usdc.slice(2)}${(500).toString(16).padStart(6, '0')}${n.weth.slice(2)}`.toLowerCase();
+  const input = coder.encode(['address', 'uint256', 'uint256', 'bytes', 'bool'], ['0x000000000000000000000000000000000000dEaD', 25000000n, 0n, path, true]);
+  const data = ERC.encodeFunctionData('execute(bytes,bytes[],uint256)', ['0x00', [input], BigInt(Math.floor(now / 1000) + 1200)]);
+  return JSON.stringify({ to: router, data, value: '0x0', chainId: id }, null, 2);
 }

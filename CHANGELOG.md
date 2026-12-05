@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-05 02:16 UTC — [autopilot] Owner workspace: Signature check reads Uniswap app swaps
+
+- The **Signature check** card in Crypto tools now reads the swap requests that the Uniswap app and many wallets send (Uniswap's "Universal Router"), step by step: what you pay, the least you get back, where the tokens end up, any fee taken (with its percentage) and any Permit2 permission tucked inside.
+- It says "Do not sign" when the swapped tokens go to someone else, when there is no minimum, when a hidden permission goes to a different contract, when tokens are pulled straight to a stranger, or when the fee is far above normal. A router that is not one of Uniswap's official ones is called out. Official router addresses come from Uniswap's own deployment page.
+- Permit2 clean-up actions are recognised too: removing permissions and cancelling unused signatures show as safe; a Permit2 transfer to a stranger is flagged.
+- New optional **Token decimals** box: type the decimals of a token FYNX does not know (shown on the explorer) and amounts appear in whole tokens instead of raw units.
+- New **Example: fake swap site** button shows what a dangerous swap request looks like.
+- Nothing is signed, sent or saved. See it at https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Signature check.
+
 ## 2026-12-04 22:21 UTC — [autopilot] Owner workspace: "What is this asking you to sign?" signature check
 
 - Crypto tools has a new **Signature check** card (also in the section bar and the workspace search). Paste whatever a website asks your wallet to sign and it tells you in plain words whether it can move money, who gets it, how much and until when — with a clear "Do not sign", "Check carefully" or "Looks as expected".

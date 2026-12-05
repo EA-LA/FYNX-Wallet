@@ -45,7 +45,7 @@ import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue,
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
-import { explainRequest, explainMarkdown, checkSignature, proofMessage } from './sign-check.js';
+import { explainRequest, explainMarkdown, checkSignature, proofMessage, cleanDecimals, universalExample } from './sign-check.js';
 import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
@@ -1724,13 +1724,16 @@ const SC_LEVEL = { danger: 'Do not sign', caution: 'Check carefully', safe: 'Loo
 let scResult = null;
 function signContext() {
   const saved = Object.entries(walletNames || {}).map(([address, v]) => ({ address, label: v?.label || '' }));
-  return { own: connection?.address || null, saved, chainId: connection?.network?.id ?? (Number($('#network-choice')?.value) || null) };
+  const decimals = cleanDecimals($('#sc-decimals')?.value);
+  return { own: connection?.address || null, saved, chainId: connection?.network?.id ?? (Number($('#network-choice')?.value) || null), decimals: decimals === undefined ? null : decimals };
 }
 function setScMode(mode) {
   for (const b of document.querySelectorAll('[data-sc-mode]')) b.setAttribute('aria-pressed', String(b.dataset.scMode === mode));
   show('#sc-explain', mode === 'explain'); show('#sc-verify', mode === 'verify'); setText('#sc-status', '');
 }
 function renderSignCheck() {
+  const badDecimals = cleanDecimals($('#sc-decimals').value) === undefined;
+  if (badDecimals) $('#sc-decimals').setAttribute('aria-invalid', 'true'); else $('#sc-decimals').removeAttribute('aria-invalid');
   const r = explainRequest($('#sc-input').value, signContext());
   scResult = r;
   const box = $('#sc-result');
@@ -1744,11 +1747,11 @@ function renderSignCheck() {
   $('#sc-flags').replaceChildren(...r.flags.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
   $('#sc-advice').replaceChildren(...r.advice.map(a => el('li', '', a)));
   show('#sc-copy', r.kind !== 'secret');
-  show('#sc-result', true); setText('#sc-status', r.kind === 'secret' ? 'Cleared. Nothing was saved or sent.' : ''); box.focus();
+  show('#sc-result', true); setText('#sc-status', r.kind === 'secret' ? 'Cleared. Nothing was saved or sent.' : badDecimals ? 'Token decimals must be a whole number from 0 to 36; amounts are shown in raw units.' : ''); box.focus();
 }
 function clearSignCheck() {
   if (!document.getElementById('sc-input')) return;
-  for (const id of ['#sc-input', '#sc-msg', '#sc-sig', '#sc-addr']) $(id).value = '';
+  for (const id of ['#sc-input', '#sc-msg', '#sc-sig', '#sc-addr', '#sc-decimals']) $(id).value = '';
   scResult = null; show('#sc-result', false); show('#sc-sig-result', false); setText('#sc-status', ''); setScMode('explain');
 }
 for (const b of document.querySelectorAll('[data-sc-mode]')) b.addEventListener('click', () => setScMode(b.dataset.scMode));
@@ -1761,6 +1764,11 @@ $('#sc-example').addEventListener('click', () => {
   const spender = '000000000000000000000000000000000000dead'.padStart(64, '0');
   $('#sc-input').value = JSON.stringify({ to: network.usdc, data: `0x095ea7b3${spender}${'f'.repeat(64)}`, value: '0x0', chainId: network.id }, null, 2);
   renderSignCheck(); setText('#sc-status', 'Example only: a made-up request of the kind scam sites send.');
+});
+$('#sc-example-swap').addEventListener('click', () => {
+  // A made-up Uniswap app swap of the kind fake swap sites send: the real router, but paid to someone else, no minimum.
+  $('#sc-input').value = universalExample(connection?.network?.id ?? (Number($('#network-choice').value) || 84532));
+  renderSignCheck(); setText('#sc-status', 'Example only: a made-up swap request that pays someone else and has no minimum.');
 });
 $('#sc-copy').addEventListener('click', async () => {
   const text = explainMarkdown(scResult); if (!text) return;
