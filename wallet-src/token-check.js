@@ -233,7 +233,8 @@ export function tokenVerdict(facts, network = {}, { known = [] } = {}) {
   if (!facts.symbol && !facts.name) { caution = true; flag('caution', 'It does not answer with a name or symbol, so it is not a normal token (or not a token at all).'); }
   if (facts.decimals === null) { caution = true; flag('caution', 'It does not say how many decimals it uses, so amounts cannot be shown reliably.'); }
   else if (facts.decimals > MAX_DECIMALS) { caution = true; flag('caution', `It says it uses ${facts.decimals} decimals, which no normal token does.`); }
-  if (facts.supply === 0n) { caution = true; flag('caution', 'Its total supply is zero.'); }
+  if (facts.supply === null) { caution = true; flag('caution', 'It did not report its total supply. This check is incomplete.'); }
+  else if (facts.supply === 0n) { caution = true; flag('caution', 'Its total supply is zero.'); }
   if (facts.implementation) flag('info', `It is upgradeable: whoever controls it can change how it works at any time (current code ${shortAddr(facts.implementation)}). Many real tokens do this too, but it means trust in the issuer.`);
   if (typeof facts.balance === 'bigint' && facts.balance > 0n) flag('info', `Your wallet holds ${unitsText(facts.balance, facts.decimals ?? 0) || facts.balance.toString()} of it${facts.decimals === null ? ' (raw units)' : ''}. Tokens can be sent to anyone without asking, so holding it says nothing about whether it is real.`);
 
@@ -253,7 +254,7 @@ function factRows(facts, network) {
   const rows = [['Network', network.name || String(facts.chainId)], ['Contract', checksum(facts.address)]];
   if (!facts.hasCode) return rows;
   rows.push(['Name', facts.name ?? 'did not answer'], ['Symbol', facts.symbol ?? 'did not answer'], ['Decimals', facts.decimals === null ? 'did not answer' : String(facts.decimals)]);
-  if (facts.supply !== null) rows.push(['Total supply', unitsText(facts.supply, facts.decimals ?? 0) || facts.supply.toString()]);
+  rows.push(['Total supply', facts.supply === null ? 'did not answer' : unitsText(facts.supply, facts.decimals ?? 0) || facts.supply.toString()]);
   if (facts.owner) rows.push(['Your wallet holds', facts.balance === null ? 'did not answer' : unitsText(facts.balance, facts.decimals ?? 0) || facts.balance.toString()]);
   rows.push(['Upgradeable', facts.implementation ? `Yes (code at ${shortAddr(facts.implementation)})` : 'No sign of it']);
   return rows;
