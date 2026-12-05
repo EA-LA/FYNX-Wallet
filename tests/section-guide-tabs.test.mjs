@@ -10,7 +10,7 @@ const plan = JSON.parse(readFileSync(new URL('../wallet-src/launch-checklist.jso
 
 test('Account security and Waitlist have their own section bars', () => {
   assert.deepEqual(GUIDE_TABS, ['launch', 'wallet', 'security', 'registrations']);
-  assert.deepEqual(SECTIONS.security.map(s => s.id), ['checkup', 'tests', 'access', 'emergency', 'passkeys', 'recovery']);
+  assert.deepEqual(SECTIONS.security.map(s => s.id), ['checkup', 'tests', 'wallethealth', 'access', 'emergency', 'passkeys', 'recovery']);
   assert.deepEqual(SECTIONS.registrations.map(s => s.id), ['find', 'insights', 'quality', 'pilot', 'rows', 'privacy', 'tests']);
 });
 

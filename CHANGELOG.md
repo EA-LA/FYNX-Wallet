@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-05 06:20 UTC — [autopilot] Owner workspace: is your wallet healthy?
+- New card on the Account security tab: "Is your wallet healthy?". Connect your wallet in Crypto tools, press **Check my wallet**, and in a few seconds you see four plain-language checks for the network your wallet is on.
+- **Upgraded without you knowing?** It spots when your wallet has been switched to a "smart account" (EIP-7702), which is how many recent wallet-drainer scams take control. It names the contract and asks whether you did it; if not, it points you to your emergency plan. If you did, press "I set this up myself" and it stops warning (until that contract changes).
+- **Stuck transactions:** tells you when a transaction is waiting in the network queue (and that everything after it waits too), with a link to Track to speed it up or cancel it.
+- **Money for fees:** warns when you have no ETH (or too little) to pay network fees, which would leave your USDC unable to move; on test networks it links to the free test ETH guide.
+- **USDC block list:** confirms Circle has not blocked your wallet.
+- A score ring, a "Copy wallet check" button (short address only), and a new "Wallet health" button in the section bar with its own status. Nothing is signed, sent or saved about your wallet.
+- See it: https://ea-la.github.io/FYNX-Wallet/owner.html → Account security
+
 ## 2026-12-05 02:16 UTC — [autopilot] Owner workspace: Signature check reads Uniswap app swaps
 
 - The **Signature check** card in Crypto tools now reads the swap requests that the Uniswap app and many wallets send (Uniswap's "Universal Router"), step by step: what you pay, the least you get back, where the tokens end up, any fee taken (with its percentage) and any Permit2 permission tucked inside.

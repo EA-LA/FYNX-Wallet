@@ -54,6 +54,7 @@ import { pilotList, inviteCSV, decidedPilot, openStopRequests, pilotSummary, hea
 import { buildIndex as buildFindIndex, search as findSearch, highlight as findHighlight, resultLabel as findLabel, countLine as findCountLine, moveActive as findMove, cleanQuery as findClean, KIND_LABELS as FIND_KINDS, TAB_NAMES as FIND_TABS } from './workspace-search.js';
 import { launchChips, walletChips, securityChips, waitlistChips, guideItems, activeIndex, itemLabel, GUIDE_TABS, cleanResume, rememberPart, resumeTarget } from './section-guide.js';
 import { addressFlags, checkCounts, matchesCheck, checkSummaryLine, testSignupCheck, findRemoveNote, removalRecheck, findRemoveResult, accessReply, deletionReply, CHECKS } from './waitlist-care.js';
+import { readWalletHealth, walletHealth, healthAge, healthText, cleanAcks as cleanUpgradeAcks, acknowledge as ackUpgrade, unacknowledge as unackUpgrade, ACK_KEY as UPGRADE_ACK_KEY, shortAddr as healthShort } from './wallet-health.js';
 
 const $ = selector => document.querySelector(selector);
 const setText = (id, text) => { $(id).textContent = text; };
@@ -92,6 +93,11 @@ let permReading = null, permReadingAt = 0, permBusy = false;
 let feeReading = null, feeHistory = [], feeBusy = false, baseFeeReading = null;
 // Gas the owner's own confirmed transactions really used (fee-check.js "Measured gas"): this browser only.
 let measuredFees = [];
+// Account security → Wallet health: the last read-only check of the connected wallet (this page only) and the owner's
+// own "I set this upgrade up myself" confirmations (this browser only: network, wallet, upgrade contract, day).
+let walletCheck = null, upgradeAcks = {};
+try { upgradeAcks = cleanUpgradeAcks(JSON.parse(localStorage.getItem(UPGRADE_ACK_KEY) || '{}')); } catch { upgradeAcks = {}; }
+function saveUpgradeAcks() { try { if (Object.keys(upgradeAcks).length) localStorage.setItem(UPGRADE_ACK_KEY, JSON.stringify(upgradeAcks)); else localStorage.removeItem(UPGRADE_ACK_KEY); } catch { /* kept for this page only */ } }
 try { measuredFees = cleanMeasured(JSON.parse(localStorage.getItem(GAS_KEY) || '[]')); } catch { measuredFees = []; }
 function saveMeasuredFees() { try { if (measuredFees.length) localStorage.setItem(GAS_KEY, JSON.stringify(measuredFees)); else localStorage.removeItem(GAS_KEY); } catch { /* kept for this page only */ } }
 // Pilot support tally (Launch readiness → Pilot support playbook); declared early because Pilot go / no-go reads it.
@@ -225,6 +231,7 @@ function clearWallet() {
   setText('#wallet-balance', '— test ETH'); lastBalances = { eth: null, usdc: null }; ownBlock = null; renderOwnBlock();
   permReading = null; permReadingAt = 0; try { renderPermissions(); } catch { /* runs again once the page has loaded */ }
   feeReading = null; try { renderFees(); } catch { /* runs again once the page has loaded */ }
+  walletCheck = null;
   setText('#wallet-proof', session?.wallet ? `Previously linked: ${session.wallet.address}. Connect again to prove current control.` : 'A connection alone does not prove wallet ownership.');
   updateWalletControls();
 }
@@ -245,6 +252,7 @@ function clearPrivateWorkspace() {
 }
 function updateWalletControls() {
   try { renderRecipientCheck(); } catch { /* runs again once the page has finished loading */ }
+  try { renderWalletHealth(); } catch { /* runs again once the page has finished loading */ }
   const connected = !!connection?.address && !!session;
   $('#verify-wallet').disabled = busy || !connected;
   for (const id of ['#refresh-balance', '#copy-address', '#review-transfer', '#copy-request', '#watch-payment']) $(id).disabled = busy || !verifiedAddress || connection?.address !== verifiedAddress;
@@ -363,11 +371,92 @@ function renderSecurity() {
   const all = [['Google', providers.includes('google.com')], ['Email & password', providers.includes('password')], [passkeys.length ? (passkeys.length === 1 ? '1 passkey' : `${passkeys.length} passkeys`) : 'Passkey', passkeys.length > 0]];
   for (const [label, on] of all) { const li = document.createElement('li'); li.className = on ? 'is-on' : 'is-off'; li.textContent = `${on ? '✓' : '—'} ${label}${on ? '' : ' · not set up'}`; ways.append(li); }
   renderSecurityTests();
+  renderWalletHealth();
   renderAccessReview();
   renderEmergencyPlan();
   renderSecurityTimes();
   scheduleGuide();
 }
+// Wallet health (Account security): read-only checks of the connected wallet on its current network.
+function walletCheckFor() {
+  const f = walletCheck?.facts;
+  return f && connection?.address && f.address === connection.address.toLowerCase() && f.chainId === Number(connection.network?.id) ? walletCheck : null;
+}
+function walletHealthState() {
+  const saved = walletCheckFor();
+  return saved ? { saved, result: walletHealth(saved.facts, saved.network, { acks: upgradeAcks, measured: measuredFees }) } : { saved: null, result: null };
+}
+const HEALTH_LINKS = {
+  emergency: ['Open the emergency plan ↓', () => jumpToSection('#emergency-plan')],
+  track: ['Open Track in Crypto tools ↗', () => { selectTab('wallet'); scrollToCard('#track-card'); }],
+  guide: ['Get free test ETH (Test guide) ↗', () => { selectTab('wallet'); scrollToCard('#crypto-guide'); }],
+  fees: ['Open Network fees ↗', () => { selectTab('wallet'); scrollToCard('#fee-card'); }],
+};
+function renderWalletHealth() {
+  const connected = !!connection?.address && !!session;
+  $('#wh-check').disabled = busy || !connected;
+  show('#wh-connect', !connected);
+  const { saved, result } = walletHealthState();
+  $('#wh-copy').disabled = !result;
+  const score = $('#wh-score'), list = $('#wh-checks'), line = $('#wh-headline');
+  score.replaceChildren(); list.replaceChildren(); line.className = 'ar-summary-line';
+  const num = document.createElement('strong'), of = document.createElement('span');
+  if (!result) {
+    num.textContent = '—'; of.textContent = 'not checked'; score.append(num, of); score.className = 'sec-score';
+    score.setAttribute('aria-label', 'Wallet health not checked yet');
+    setText('#wh-headline', connected ? `Ready to check ${healthShort(connection.address)} on ${connection.network.name}.` : 'Connect your wallet in Crypto tools, then press Check my wallet.');
+    setText('#wh-when', ''); $('#wh-check').textContent = 'Check my wallet';
+    return;
+  }
+  num.textContent = `${result.good}/${result.scored}`; of.textContent = result.verdict === 'good' ? 'all fine' : 'checks fine';
+  score.append(num, of); score.className = `sec-score ${result.verdict === 'good' ? 'is-done' : result.verdict === 'bad' ? 'is-bad' : ''}`;
+  score.setAttribute('aria-label', `${result.good} of ${result.scored} wallet checks fine`);
+  line.classList.add(`is-${result.verdict}`);
+  setText('#wh-headline', `${result.title} · ${healthShort(saved.facts.address)} on ${saved.network.name}`);
+  for (const c of result.checks) {
+    const li = document.createElement('li'); li.className = `sec-check is-${c.state === 'good' ? 'done' : c.state === 'warn' ? 'todo' : c.state}`;
+    const mark = document.createElement('span'); mark.className = 'sec-mark'; mark.setAttribute('aria-hidden', 'true'); mark.textContent = { good: '✓', warn: '!', bad: '✗', info: 'i' }[c.state];
+    const body = document.createElement('div'), title = document.createElement('strong'), detail = document.createElement('p');
+    title.textContent = c.title; detail.textContent = c.detail; body.append(title, detail);
+    const actions = document.createElement('div'); actions.className = 'wh-actions';
+    const button = (label, onClick) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'text-button'; b.textContent = label; b.addEventListener('click', onClick); actions.append(b); };
+    if (c.action === 'ack') {
+      button('I set this up myself', () => {
+        if (!confirm('Only confirm this if you switched on the smart-account upgrade yourself in your wallet app. If you are not sure, keep this warning and follow the emergency plan.')) return;
+        upgradeAcks = ackUpgrade(upgradeAcks, saved.facts, localToday()); saveUpgradeAcks(); renderWalletHealth(); scheduleGuide();
+        setText('#wh-status', 'Noted in this browser. This check asks again if the upgrade contract ever changes.');
+      });
+      button(...HEALTH_LINKS.emergency);
+    } else if (c.action === 'unack') {
+      button('I am no longer sure: warn me again', () => { upgradeAcks = unackUpgrade(upgradeAcks, saved.facts); saveUpgradeAcks(); renderWalletHealth(); scheduleGuide(); });
+    } else if (HEALTH_LINKS[c.action]) button(...HEALTH_LINKS[c.action]);
+    if (actions.childElementCount) body.append(actions);
+    li.append(mark, body); list.append(li);
+  }
+  const age = healthAge(saved.facts.checkedAt);
+  setText('#wh-when', `${age.text}${age.stale ? ': things change block by block, check again before you rely on it.' : '.'} Only the network your wallet is on now is checked; switch network in Crypto tools to check another.`);
+  $('#wh-check').textContent = 'Check again';
+}
+$('#wh-check').addEventListener('click', event => run(event.currentTarget, async checkSession => {
+  const current = connection;
+  if (!current?.address) throw new Error('Connect your wallet in Crypto tools first.');
+  const epoch = await current.assertCurrent(), network = current.network;
+  setText('#wh-status', 'Reading your wallet on the network…');
+  const facts = await readWalletHealth(request => current.provider.request(request), current.address, network);
+  checkSession(); await current.assertCurrent(epoch);
+  if (current !== connection) throw new Error('Wallet changed. Check again.');
+  walletCheck = { facts, network };
+  const { result } = walletHealthState();
+  setText('#wh-status', `Wallet check: ${result.title}.`);
+  scheduleGuide();
+}, '#wh-status'));
+$('#wh-copy').addEventListener('click', async () => {
+  const { saved, result } = walletHealthState(); if (!result) return;
+  try { await navigator.clipboard.writeText(healthText(result, saved.facts, saved.network)); setText('#wh-status', 'Wallet check copied. It has your short wallet address only.'); }
+  catch { setText('#wh-status', 'Copy did not work in this browser. Select the checks above instead.'); }
+});
+$('#wh-connect').addEventListener('click', () => { selectTab('wallet'); scrollToCard('#wallet-card'); });
+setInterval(() => { if (walletCheck && !$('#tab-security').hidden && !document.hidden) renderWalletHealth(); }, 60000);
 // Identity-gate tests recorded right here; the same records as Launch readiness (this browser only).
 function renderSecurityTests() {
   scheduleGuide();
@@ -5447,6 +5536,7 @@ function guideChips(tab) {
       checkup: session ? { done: result.done, total: result.total } : null, tests: identityTests(launchPlan, launchRecords),
       access: { fine: sum.fine, total: sum.total, urgent: sum.urgent.length, risk: sum.risk },
       emergency: plan ? { done: plan.ready, total: plan.total } : null, passkeys: session ? passkeys.length : NaN,
+      walletHealth: (() => { const { saved, result } = walletHealthState(); return result ? { bad: result.bad, warn: result.warn, stale: healthAge(saved.facts.checkedAt).stale } : null; })(),
     });
   }
   if (tab === 'registrations') {

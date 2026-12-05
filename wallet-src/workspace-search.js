@@ -51,7 +51,7 @@ const PART_WORDS = {
     portfolio: 'portfolio history transfers reconciliation register statement',
   },
   security: {
-    checkup: 'score protected sign-in session', tests: 'identity tests results', access: '2-step two-factor 2fa recovery codes github billing google cloud registrar',
+    checkup: 'score protected sign-in session', wallethealth: 'wallet health drained drainer eip-7702 7702 smart account upgrade delegation stuck pending waiting gas fee eth usdc blocked block list', tests: 'identity tests results', access: '2-step two-factor 2fa recovery codes github billing google cloud registrar',
     emergency: 'lost stolen locked out hacked compromised sheet print', passkeys: 'passkey face id touch id biometric add remove device',
     recovery: 'recover recovery phrase seed ledger',
   },

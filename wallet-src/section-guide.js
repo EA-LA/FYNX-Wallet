@@ -36,6 +36,7 @@ export const SECTIONS = {
   security: [
     { id: 'checkup', label: 'Checkup', target: '#sec-checkup' },
     { id: 'tests', label: 'Launch tests', target: '#sec-tests-box' },
+    { id: 'wallethealth', label: 'Wallet health', target: '#wallet-health' },
     { id: 'access', label: 'Access review', target: '#access-review' },
     { id: 'emergency', label: 'Emergency plan', target: '#emergency-plan' },
     { id: 'passkeys', label: 'Passkeys', target: '#passkey-card' },
@@ -137,7 +138,8 @@ const ofChip = (part, what, doneWord) => (part && part.total > 0
   ? chip(`${n(part.done)}/${n(part.total)}`, part.done >= part.total ? 'ok' : 'warn', `${n(part.done)} of ${n(part.total)} ${what}${part.done >= part.total && doneWord ? `, ${doneWord}` : ''}`)
   : null);
 
-// Account security. checkup/emergency: { done, total }; access: { fine, total, urgent, risk }; passkeys: a count.
+// Account security. checkup/emergency: { done, total }; access: { fine, total, urgent, risk }; passkeys: a count;
+// walletHealth: { bad, warn, stale } from the last wallet check of this page (null before one).
 export function securityChips(f = {}) {
   const out = {};
   const c = ofChip(f.checkup, 'security checks done', 'all done'); if (c) out.checkup = c;
@@ -148,6 +150,11 @@ export function securityChips(f = {}) {
       : n(a.urgent) ? chip(`${n(a.urgent)} to review`, 'warn', `${plural(n(a.urgent), 'account')} to review`)
         : chip(`${n(a.fine)}/${n(a.total)}`, a.fine >= a.total ? 'ok' : 'info', `${n(a.fine)} of ${n(a.total)} accounts reviewed`);
   }
+  const w = f.walletHealth;
+  if (w) out.wallethealth = w.stale ? chip('Check again', 'info', 'wallet checked over 10 minutes ago')
+    : w.bad ? chip(`${n(w.bad)} to fix`, 'block', `${plural(n(w.bad), 'wallet problem')} to fix`)
+      : w.warn ? chip(`${n(w.warn)} to look at`, 'warn', `${plural(n(w.warn), 'wallet check')} worth a look`)
+        : chip('Healthy', 'ok', 'wallet checks all fine');
   const e = ofChip(f.emergency, 'emergency situations prepared'); if (e) out.emergency = e;
   if (Number.isFinite(f.passkeys)) out.passkeys = f.passkeys > 0
     ? chip(String(n(f.passkeys)), 'ok', `${plural(n(f.passkeys), 'passkey')} registered`)
