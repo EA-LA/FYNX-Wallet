@@ -191,3 +191,15 @@ test('the card is on the page, in the section bar, in Find and in the support pl
   const app = readFileSync(new URL('../wallet-src/app.js', import.meta.url), 'utf8');
   assert.match(app, /action\.kind === 'tokencheck'/);
 });
+
+ test('verdict: missing supply is explicitly incomplete, not a clean check', async () => {
+  const missing = await readToken(fakeToken({ fail: ['supply'] }).request, TOKEN, BASE_SEPOLIA);
+  assert.equal(missing.supply, null);
+  const r = tokenVerdict(missing, BASE_SEPOLIA);
+  assert.equal(r.level, 'caution');
+  assert.ok(r.flags.some(f => /check is incomplete/.test(f.text)));
+  assert.equal(Object.fromEntries(r.facts)['Total supply'], 'did not answer');
+  const scam = tokenVerdict(base({ supply: null, name: 'Claim reward' }), BASE);
+  assert.equal(scam.level, 'danger');
+  assert.equal(Object.fromEntries(scam.facts)['Total supply'], 'did not answer');
+});
