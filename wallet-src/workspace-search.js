@@ -46,6 +46,7 @@ const PART_WORDS = {
     balance: 'balance receive qr address request amount payment deposit', send: 'send transfer pay recipient address poisoning look-alike saved wallets address book contacts',
     fees: 'fee fees gas gwei cost network fee data fee how much eth keep',
     swap: 'swap exchange uniswap convert slippage quote result received rate', permissions: 'approval allowance revoke spend spender', signcheck: 'signature sign signing request permit permit2 typed data eip-712 sign in message what am i signing scam approval verify signature who signed prove ownership universal router uniswap app swap fee lockdown decimals',
+    tokencheck: 'token check is this token real fake token scam token airdrop free tokens unknown token copy usdc look-alike name claim reward website honeypot contract address',
     track: 'track transaction hash stuck pending nonce speed up cancel replaced dropped confirmations swap result received',
     fiat: 'buy sell card bank transak checkout on-ramp', mainnet: 'real money mainnet limits switch base turn on eth in dollars price',
     portfolio: 'portfolio history transfers reconciliation register statement',

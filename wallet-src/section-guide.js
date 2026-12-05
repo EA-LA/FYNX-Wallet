@@ -28,6 +28,7 @@ export const SECTIONS = {
     { id: 'swap', label: 'Swap', target: '#swap-card' },
     { id: 'permissions', label: 'Spending permissions', target: '#permissions-card' },
     { id: 'signcheck', label: 'Signature check', target: '#signcheck-card' },
+    { id: 'tokencheck', label: 'Token check', target: '#tokencheck-card' },
     { id: 'track', label: 'Track', target: '#track-card' },
     { id: 'fiat', label: 'Buy & sell', target: '#fiat-card' },
     { id: 'mainnet', label: 'Real-money switch', target: '#mainnet-card' },

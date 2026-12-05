@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-05 10:19 UTC — [autopilot] Owner workspace: "Is this token real?" check
+- New card in Crypto tools, right after Signature check: **Is this token real?** Paste a token's contract address (or its Basescan / Etherscan link), press **Check token**, and FYNX asks the token for its name, symbol, decimals and supply through your connected wallet.
+- It tells you straight away if it is the **real USDC or Wrapped ETH** on that network, or a **copy**: a token calling itself USDC, WETH or ETH that is not the official one (it shows the real address), names hiding **look-alike letters** from other alphabets or invisible characters, and names that **advertise a website or "claim your reward"** (the classic airdrop scam).
+- Also shows how much of it your wallet holds, whether whoever made it can change it (upgradeable), and what to do: don't visit its website, don't approve or sell it, just hide it.
+- **Check the real USDC** in one tap, **See an example scam token** without connecting anything, **Copy result** for a note or a support reply, and a link to the token on the block explorer. Nothing is signed, sent or saved.
+- Support playbook: a new situation, "A token they did not ask for appeared (is it real?)", with a ready reply and a button that opens the check. "Token check" is in the Crypto tools section bar and in Find in workspace.
+- See it: https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Token check
+
 ## 2026-12-05 06:20 UTC — [autopilot] Owner workspace: is your wallet healthy?
 - New card on the Account security tab: "Is your wallet healthy?". Connect your wallet in Crypto tools, press **Check my wallet**, and in a few seconds you see four plain-language checks for the network your wallet is on.
 - **Upgraded without you knowing?** It spots when your wallet has been switched to a "smart account" (EIP-7702), which is how many recent wallet-drainer scams take control. It names the contract and asks whether you did it; if not, it points you to your emergency plan. If you did, press "I set this up myself" and it stops warning (until that contract changes).

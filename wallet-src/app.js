@@ -45,6 +45,7 @@ import { readRecipient, describeActivity, nameOffer, activityKey, pasteCheckDue,
 import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, looksLikeSwap } from './swap-result.js';
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
+import { parseTokenInput, readToken, tokenVerdict, tokenText, exampleFacts, LEVELS as TC_LEVELS } from './token-check.js';
 import { explainRequest, explainMarkdown, checkSignature, proofMessage, cleanDecimals, universalExample } from './sign-check.js';
 import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
@@ -226,6 +227,7 @@ function clearWallet() {
   setText('#token-balance', '— USDC'); setText('#receive-network', '');
   pendingHash = null; setText('#transaction-status', ''); show('#transaction-link', false); show('#check-receipt', false);
   show('#signing-review', false); show('#transfer-review', false);
+  try { clearTokenCheck(false); } catch { /* runs again once the page has loaded */ }
   setText('#signing-message', ''); $('#transfer-details').replaceChildren();
   setText('#wallet-address', 'No wallet connected'); setText('#receive-address', 'Connect and verify your wallet first.');
   setText('#wallet-balance', '— test ETH'); lastBalances = { eth: null, usdc: null }; ownBlock = null; renderOwnBlock();
@@ -242,7 +244,7 @@ function clearPrivateWorkspace() {
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
   for (const d of DECISIONS) discardDrafts.add(decisionKey(d)); renderDecisions(); clearReportImport();
   ethPrice = null; feeHistory = []; baseFeeReading = null;
-  clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind(); clearSignCheck();
+  clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind(); clearSignCheck(); clearTokenCheck(true);
   $('#connection-results').replaceChildren(); setText('#connection-status', '');
   $('#waitlist-search').reset(); $('#send-form').reset(); $('#password').value = '';
   setText('#waitlist-count', 'Load registrations to see the latest entries.'); show('#more-waitlist', false);
@@ -253,6 +255,7 @@ function clearPrivateWorkspace() {
 function updateWalletControls() {
   try { renderRecipientCheck(); } catch { /* runs again once the page has finished loading */ }
   try { renderWalletHealth(); } catch { /* runs again once the page has finished loading */ }
+  try { renderTokenConnect(); } catch { /* runs again once the page has finished loading */ }
   const connected = !!connection?.address && !!session;
   $('#verify-wallet').disabled = busy || !connected;
   for (const id of ['#refresh-balance', '#copy-address', '#review-transfer', '#copy-request', '#watch-payment']) $(id).disabled = busy || !verifiedAddress || connection?.address !== verifiedAddress;
@@ -1844,6 +1847,7 @@ function clearSignCheck() {
   scResult = null; show('#sc-result', false); show('#sc-sig-result', false); setText('#sc-status', ''); setScMode('explain');
 }
 for (const b of document.querySelectorAll('[data-sc-mode]')) b.addEventListener('click', () => setScMode(b.dataset.scMode));
+
 $('#sc-check').addEventListener('click', renderSignCheck);
 $('#sc-input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); renderSignCheck(); } });
 $('#sc-clear').addEventListener('click', () => { $('#sc-input').value = ''; scResult = null; show('#sc-result', false); setText('#sc-status', ''); $('#sc-input').focus(); });
@@ -1893,6 +1897,82 @@ async function refreshBalances(checkSession = () => {}) {
   lastBalances = { eth: eth.status === 'fulfilled' ? String(eth.value) : null, usdc: usdc.status === 'fulfilled' ? String(usdc.value) : null };
   renderCryptoSetup();
 }
+// Token check (wallet-src/token-check.js): "Is this token real?" Read-only reads of a pasted token contract through
+// the connected wallet, compared with the official contracts FYNX pins. Nothing is saved; cleared on sign-out.
+let tcState = null;
+function clearTokenCheck(all) {
+  if (!document.getElementById('tc-input')) return;
+  tcState = null; show('#tc-result', false); setText('#tc-status', '');
+  if (all) { $('#tc-input').value = ''; $('#tc-input').removeAttribute('aria-invalid'); }
+  renderTokenConnect();
+}
+function renderTokenConnect() {
+  const connected = !!connection?.address && !!session;
+  show('#tc-connect', !connected);
+  $('#tc-check').disabled = busy || !connected;
+  $('#tc-usdc').disabled = busy || !connected || !connection?.network?.usdc;
+}
+function renderTokenCheck(example = false) {
+  const result = tcState?.result;
+  if (!result) { show('#tc-result', false); return; }
+  const box = $('#tc-result');
+  box.className = `sc-result is-${result.level}`;
+  const head = $('#tc-verdict'); head.replaceChildren(el('span', 'tc-level', example ? 'Example' : TC_LEVELS[result.level]), document.createTextNode(result.verdict));
+  setText('#tc-what', result.what);
+  $('#tc-facts').replaceChildren(...result.facts.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  $('#tc-flags').replaceChildren(...result.flags.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
+  show('#tc-flags', result.flags.length > 0);
+  $('#tc-advice').replaceChildren(...result.advice.map(a => el('li', '', a)));
+  const link = $('#tc-explorer');
+  if (result.explorer && !example) { link.href = result.explorer; show('#tc-explorer', true); } else { link.removeAttribute('href'); show('#tc-explorer', false); }
+  show('#tc-copy', !example);
+  show('#tc-result', true); box.focus();
+}
+function tokenKnown() {
+  const known = Object.entries(walletNames || {}).map(([address, v]) => ({ address, label: v?.label ? `your saved wallet “${v.label}”` : 'one of your saved wallets' }));
+  if (connection?.address) known.unshift({ address: connection.address, label: 'your connected wallet' });
+  return known;
+}
+async function checkToken(button, raw) {
+  const input = $('#tc-input');
+  const parsed = parseTokenInput(raw);
+  input.removeAttribute('aria-invalid');
+  if (parsed.empty) { setText('#tc-status', 'Paste a token contract address first.'); input.focus(); return; }
+  if (parsed.secret) { input.value = ''; tcState = null; show('#tc-result', false); setText('#tc-status', 'That looked like a recovery phrase or private key, so it was cleared. Nothing was saved or sent. Never share those with anyone.'); return; }
+  if (parsed.error) { input.setAttribute('aria-invalid', 'true'); setText('#tc-status', parsed.error); input.focus(); return; }
+  await run(button, async checkSession => {
+    const current = connection;
+    if (!current?.address) throw new Error('Connect your wallet in Step 1 first: the check reads the token through it.');
+    const epoch = await current.assertCurrent(), network = current.network;
+    setText('#tc-status', `Asking the token on ${network.name}…`);
+    const facts = await readToken(request => current.provider.request(request), parsed.address, network, { owner: current.address });
+    checkSession(); await current.assertCurrent(epoch);
+    if (current !== connection) throw new Error('Wallet changed. Check again.');
+    tcState = { facts, network, result: tokenVerdict(facts, network, { known: tokenKnown() }) };
+    renderTokenCheck();
+    setText('#tc-status', `${TC_LEVELS[tcState.result.level]}: ${tcState.result.verdict}.${parsed.checksumOk ? '' : ' Note: the capital letters in what you pasted do not match the address’s checksum, so a character may have been mistyped.'}`);
+  }, '#tc-status');
+}
+$('#tc-check').addEventListener('click', event => checkToken(event.currentTarget, $('#tc-input').value));
+$('#tc-input').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); if (!$('#tc-check').disabled) checkToken($('#tc-check'), $('#tc-input').value); } });
+$('#tc-usdc').addEventListener('click', event => {
+  const usdc = connection?.network?.usdc; if (!usdc) return;
+  $('#tc-input').value = usdc; checkToken(event.currentTarget, usdc);
+});
+$('#tc-example').addEventListener('click', () => {
+  let network; try { network = connection?.network || networkFor(Number($('#network-choice').value) || 84532); } catch { network = networkFor(84532); }
+  const facts = exampleFacts(network);
+  tcState = { facts, network, result: tokenVerdict(facts, network) };
+  renderTokenCheck(true);
+  setText('#tc-status', 'Example only: a made-up token of the kind scammers airdrop. Nothing was read from the network.');
+});
+$('#tc-clear').addEventListener('click', () => { clearTokenCheck(true); $('#tc-input').focus(); });
+$('#tc-connect-btn').addEventListener('click', () => scrollToCard('#wallet-card'));
+$('#tc-copy').addEventListener('click', async () => {
+  if (!tcState?.result) return;
+  try { await navigator.clipboard.writeText(tokenText(tcState.result, tcState.facts, tcState.network)); setText('#tc-status', 'Result copied (short addresses only). Paste it into a note or a support reply.'); }
+  catch { setText('#tc-status', 'Copying was blocked by the browser. Select the text above instead.'); }
+});
 // Step 2 "Receive crypto": the QR code and link carry the verified address, the network and (optionally) an amount
 // (wallet-src/payment-request.js). "Watch for this payment" compares read-only balance readings; it never signs or sends.
 let paymentWatch = null, paymentWatchTimer = null;
@@ -4214,6 +4294,7 @@ function pilotGateAction(action) {
   if (action.kind === 'decision') { selectTab('launch'); openDecision(action.key); return; }
   if (action.kind === 'drill') { drillPreferred = 'pilot'; selectTab('launch'); renderDrill(); openDrill(); return; }
   if (action.kind === 'mainnet') { selectTab('wallet'); scrollToCard('#mainnet-card'); return; }
+  if (action.kind === 'tokencheck') { selectTab('wallet'); scrollToCard('#tokencheck-card'); $('#tc-input')?.focus(); return; }
   if (action.kind === 'signcheck') { selectTab('wallet'); scrollToCard('#signcheck-card'); $('#sc-input')?.focus(); return; }
   if (action.kind === 'price') { checkPilotPrice(); return; }
   if (action.kind === 'reconcile') { selectTab('wallet'); scrollToCard('#portfolio-card'); return; }

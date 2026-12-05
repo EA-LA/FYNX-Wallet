@@ -128,6 +128,24 @@ export const SITUATIONS = [
     ],
   },
   {
+    id: 'unknown-token', urgency: 'security', title: 'A token they did not ask for appeared (is it real?)',
+    words: ['airdrop', 'airdropped', 'unknown token', 'random token', 'strange token', 'free token', 'free tokens', 'token i did not buy', 'tokens i did not buy', 'is this token real', 'fake usdc', 'fake token', 'claim my reward', 'claim reward', 'reward token'],
+    ask: ['the network', 'the token’s contract address (from the block explorer or the token’s details in their wallet app), not their recovery phrase'],
+    check: [
+      'Paste the token’s contract address into Crypto tools → Token check (connect any wallet on the same network): it says whether it is the real USDC or WETH, a copy of a famous name, or a token advertising a website.',
+      'Anyone can send any token to any address. Holding it is harmless; visiting its website, approving it or trying to sell it is where wallets get drained.',
+      'If they already visited a site from the token name and signed something, switch to “Signed or approved something they did not expect”.',
+    ],
+    actions: [{ kind: 'tokencheck', label: 'Open Token check ↗' }, { kind: 'signcheck', label: 'Open Signature check ↗' }],
+    escalate: 'If a fake token uses FYNX’s name, treat it like “Someone pretending to be FYNX” and warn the pilot group.',
+    reply: () => [
+      'Thanks for checking with us first — that is exactly the right thing to do.',
+      'Anyone can send tokens to any wallet without permission, and scammers do it on purpose: the token’s name often points to a website where you are asked to “claim” or “sell” it, and signing there can empty your wallet.',
+      'Please do not visit any website in the token’s name, and do not approve, swap or sell it. You can simply hide it in your wallet app; it cannot take anything by sitting there.',
+      'If you send us the network and the token’s contract address (it starts with 0x), we will tell you whether it is a real token.',
+    ],
+  },
+  {
     id: 'pending', urgency: 'money', title: 'Transfer is pending or stuck',
     words: ['pending', 'stuck', 'not confirmed', 'unconfirmed', 'still processing', 'processing', 'waiting', 'taking long', 'hours ago', 'speed up', 'cancel transaction', 'nonce'],
     ask: ['the network and transaction ID', 'their public wallet address if there is no transaction ID'],
