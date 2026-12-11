@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-11 12:40 UTC — [autopilot] Transaction check: which function it called and what you asked for
+- **What did this transaction do?** now shows a **Function called** line in plain words, for example "transferFrom: move tokens using a permission given earlier", "approve: give or change a spending permission" or "execute: run Uniswap Universal Router steps (a swap)". Functions FYNX cannot name are shown by their short code with a pointer to the block explorer; plain ETH payments say so.
+- For a transaction **your wallet sent**, a new **What you asked for** box reads the request itself: what you allowed, to whom, how much, and what a swap was supposed to pay you, with warnings such as "no minimum" or "the spender is unknown". For a failed one it says **What it tried to do**; for one still waiting, **What it asks for**.
+- New button **Read the call in Signature check** puts the transaction's request into Signature check and explains it there, useful when a pilot customer sends you their transaction.
+- **Copy result** now includes the function and "What you asked for". The example drain now shows the thief's "transferFrom" call on the USDC contract. Still read-only: nothing is signed, sent or saved.
+- See it: https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Transaction check
+
 ## 2026-12-11 09:45 UTC — [autopilot] Owner workspace: "What did this transaction do?"
 - New card in Crypto tools, right after Token check: **What did this transaction do?** Paste a transaction ID (or its Basescan / Etherscan link) and press **Check transaction**. Track only tells you if a transaction confirmed; this tells you what it changed.
 - You see, in plain words, **what left and what arrived in your wallet** (ETH, USDC, other tokens and NFTs), the fee paid, and **every spending permission** it gave or removed — including "unlimited" permissions and "approve all your NFTs".

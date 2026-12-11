@@ -11,10 +11,10 @@
 // Pure helpers: the network is reached only through the `request` function the page passes in (the connected
 // wallet's read calls: eth_getTransactionByHash, eth_getTransactionReceipt, eth_call for token symbols). Nothing
 // here signs, sends, approves, revokes or saves anything.
-import { getAddress, id as topicOf, verifyAuthorization } from 'ethers';
+import { Interface, getAddress, id as topicOf, verifyAuthorization } from 'ethers';
 import { looksSecret } from './launch-tracker.js';
 import { decodeText, decodeUint, unitsText, advertises, oddCharacters, claimedTicker, SELECTORS } from './token-check.js';
-import { knownAddresses, UNLIMITED_FROM, PERMIT2 } from './sign-check.js';
+import { knownAddresses, explainRequest, UNLIMITED_FROM, PERMIT2, MAX_INPUT } from './sign-check.js';
 import { isLookalike } from './address-check.js';
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -68,6 +68,90 @@ export function parseTxInput(raw) {
   return { error: 'Paste a transaction ID: 0x followed by 64 letters and numbers, or the transaction’s page link from the block explorer.' };
 }
 
+// ---- The function the transaction called ----
+// Standard functions FYNX can name by their 4-byte selector (worked out from these definitions, so the names are exact).
+// Anything else is shown as its selector, with a pointer to the block explorer. What a named function really does
+// still depends on the contract: the receipt lines below are what actually happened.
+const CALLS = new Interface([
+  'function transfer(address to,uint256 amount)',
+  'function approve(address spender,uint256 amount)',
+  'function transferFrom(address from,address to,uint256 amount)',
+  'function increaseAllowance(address spender,uint256 addedValue)',
+  'function decreaseAllowance(address spender,uint256 subtractedValue)',
+  'function setApprovalForAll(address operator,bool approved)',
+  'function safeTransferFrom(address from,address to,uint256 tokenId)',
+  'function safeTransferFrom(address from,address to,uint256 tokenId,bytes data)',
+  'function safeTransferFrom(address from,address to,uint256 id,uint256 amount,bytes data)',
+  'function safeBatchTransferFrom(address from,address to,uint256[] ids,uint256[] amounts,bytes data)',
+  'function permit(address owner,address spender,uint256 value,uint256 deadline,uint8 v,bytes32 r,bytes32 s)',
+  'function deposit()',
+  'function withdraw(uint256 amount)',
+  'function approve(address token,address spender,uint160 amount,uint48 expiration)',
+  'function lockdown((address token,address spender)[] approvals)',
+  'function invalidateNonces(address token,address spender,uint48 newNonce)',
+  'function transferFrom(address from,address to,uint160 amount,address token)',
+  'function exactInputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)',
+  'function multicall(uint256 deadline,bytes[] data)',
+  'function multicall(bytes[] data)',
+  'function unwrapWETH9(uint256 amountMinimum,address recipient)',
+  'function execute(bytes commands,bytes[] inputs,uint256 deadline)',
+  'function execute(bytes commands,bytes[] inputs)',
+]);
+const PLAIN = Object.freeze({
+  'transfer(address,uint256)': 'send tokens',
+  'approve(address,uint256)': 'give or change a spending permission',
+  'transferFrom(address,address,uint256)': 'move tokens using a permission given earlier',
+  'increaseAllowance(address,uint256)': 'raise a spending permission',
+  'decreaseAllowance(address,uint256)': 'lower a spending permission',
+  'setApprovalForAll(address,bool)': 'give or remove control of a whole collection',
+  'safeTransferFrom(address,address,uint256)': 'send a collectible (NFT)',
+  'safeTransferFrom(address,address,uint256,bytes)': 'send a collectible (NFT)',
+  'safeTransferFrom(address,address,uint256,uint256,bytes)': 'send collection items',
+  'safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)': 'send several collection items',
+  'permit(address,address,uint256,uint256,uint8,bytes32,bytes32)': 'turn a signed permit into a spending permission',
+  'deposit()': 'deposit ETH (on WETH: wrap ETH)',
+  'withdraw(uint256)': 'withdraw (on WETH: unwrap to ETH)',
+  'approve(address,address,uint160,uint48)': 'give a Permit2 spending permission',
+  'lockdown((address,address)[])': 'remove Permit2 permissions',
+  'invalidateNonces(address,address,uint48)': 'cancel unused Permit2 signatures',
+  'transferFrom(address,address,uint160,address)': 'move tokens using a Permit2 permission',
+  'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))': 'swap on Uniswap',
+  'multicall(uint256,bytes[])': 'run several steps (a Uniswap swap)',
+  'multicall(bytes[])': 'run several steps in one',
+  'unwrapWETH9(uint256,address)': 'unwrap WETH to ETH',
+  'execute(bytes,bytes[],uint256)': 'run Uniswap Universal Router steps (a swap)',
+  'execute(bytes,bytes[])': 'run Uniswap Universal Router steps (a swap)',
+});
+const SIGNATURES = (() => { const m = new Map(); CALLS.forEachFunction(f => { if (!m.has(f.selector)) m.set(f.selector, f.format('sighash')); }); return m; })();
+// Characters of call data kept from the transaction (the same limit as Signature check's box).
+export const MAX_CALL = MAX_INPUT;
+
+// { kind: 'none' | 'create' | 'named' | 'unknown', selector, signature, plain, text } for the "Function called" row.
+export function describeCall(facts = {}) {
+  if (!facts.to) return { kind: 'create', selector: null, signature: '', plain: 'create a contract', text: 'None: it created a new contract' };
+  const sel = typeof facts.selector === 'string' && /^0x[0-9a-f]{8}$/.test(facts.selector) ? facts.selector : null;
+  if (!sel) return { kind: 'none', selector: null, signature: '', plain: 'send ETH', text: facts.value > 0n ? 'None: a plain ETH payment' : 'None: no contract function' };
+  const signature = SIGNATURES.get(sel);
+  if (signature) return { kind: 'named', selector: sel, signature, plain: PLAIN[signature] || '', text: `${signature.split('(')[0]}: ${PLAIN[signature] || 'a standard function'}` };
+  return { kind: 'unknown', selector: sel, signature: '', plain: '', text: `${sel}: a function FYNX cannot name (the block explorer may show its name)` };
+}
+
+// "What you asked for": the call read with Signature check's reader, only for a transaction the wallet being looked at
+// sent itself (its words are written from the sender's side). Deadline rows are dropped: a swap's "must happen before"
+// says nothing once the transaction is in a block. Returns null when there is nothing readable to add.
+export function requestOf(facts = {}, network = {}, ctx = {}) {
+  if (!facts.found || !facts.to || typeof facts.input !== 'string' || facts.input.length < 10) return null;
+  const own = lower(ctx.own);
+  if (!own || facts.from !== own) return null;
+  const tx = { to: facts.to, data: facts.input, value: `0x${(facts.value ?? 0n).toString(16)}`, chainId: Number(facts.chainId) || undefined };
+  let r;
+  try { r = explainRequest(JSON.stringify(tx), { own, saved: ctx.saved || [], chainId: facts.chainId }, facts.checkedAt || Date.now()); } catch { return null; }
+  if (!r || r.kind !== 'transaction' || /cannot read/i.test(r.verdict)) return null;
+  const facts2 = r.facts.filter(([k]) => !/^(Must happen before|Network)$/.test(k)).slice(0, 12);
+  const notes = r.flags.filter(f => f.level === 'danger' || f.level === 'caution').map(f => ({ level: f.level, text: f.text })).slice(0, 6);
+  return { verdict: r.verdict, what: r.what, facts: facts2, notes };
+}
+
 // ---- Reading ----
 // The transaction and its receipt are read once; then the symbol and decimals of up to MAX_TOKENS token contracts
 // that moved or were approved (USDC and WETH come from the contracts FYNX pins, without asking).
@@ -87,6 +171,7 @@ export async function readTransaction(request, hash, network = {}, { now = Date.
     from: lower(tx.from), to: lower(tx.to), value: big(tx.value) ?? 0n, nonce: num(tx.nonce),
     type: num(tx.type) ?? 0,
     selector: typeof tx.input === 'string' && /^0x[0-9a-fA-F]{8}/.test(tx.input) ? tx.input.slice(0, 10).toLowerCase() : null,
+    input: typeof tx.input === 'string' && DATA.test(tx.input) && tx.input.length <= MAX_CALL ? tx.input.toLowerCase() : null,
     authorizations: readAuthorizations(tx.authorizationList),
     status: 'pending', block: null, fee: null, logs: [], logsCut: false, tokens: {},
   };
@@ -234,7 +319,7 @@ export function explainTransaction(facts, network = {}, ctx = {}) {
   const explorer = network.explorer ? `${network.explorer}/tx/${facts.hash}` : '';
   const n = namer(ctx);
   const own = n.ownAddress;
-  const out = (level, verdict, what, extra = {}) => ({ level, verdict, what, you: [], events: [], facts: [], advice: [], actions: [], token: null, explorer, ...extra });
+  const out = (level, verdict, what, extra = {}) => ({ level, verdict, what, you: [], events: [], facts: [], advice: [], actions: [], token: null, explorer, call: null, request: null, ...extra });
 
   if (!facts.found) {
     return out('caution', `Not found on ${where}`, `No transaction with this ID is known to ${where} through your wallet’s connection.`, {
@@ -259,6 +344,8 @@ export function explainTransaction(facts, network = {}, ctx = {}) {
   const factsRows = [['Network', where], ['Status', pending ? 'Waiting to be included' : failed ? 'Failed: nothing it tried to do happened, but the fee was paid' : `Confirmed in block ${facts.block?.toLocaleString('en-US') ?? '?'}`], ['Sent by', n.name(facts.from)]];
   if (facts.to) factsRows.push(['Sent to', n.name(facts.to)]);
   else if (facts.created) factsRows.push(['Created contract', shortAddr(facts.created)]);
+  const call = describeCall(facts);
+  if (facts.to) factsRows.push(['Function called', call.text]);
   if (facts.value > 0n) factsRows.push(['ETH sent with it', ethText(facts.value, testnet)]);
   if (facts.fee !== null && facts.fee !== undefined) factsRows.push(['Network fee paid', `${ethText(facts.fee, testnet)} (paid by the sender)`]);
   if (facts.nonce !== null && facts.nonce !== undefined) factsRows.push(['Sender’s transaction number', String(facts.nonce)]);
@@ -381,7 +468,16 @@ export function explainTransaction(facts, network = {}, ctx = {}) {
         : caution ? `${plural(caution, 'thing')} worth a look`
           : you.length ? 'Nothing unusual for your wallet' : 'Nothing alarming found';
   const what = summaryLine({ facts, own, sentByYou, you, events, failed, pending, where, n });
-  return { level, verdict, what, you, events: lines, facts: factsRows, advice, actions: [...actions], token: firstUnknownToken, explorer };
+  const request = requestOf(facts, network, ctx);
+  if (request) request.heading = pending ? 'What it asks for' : failed ? 'What it tried to do' : 'What you asked for';
+  if (facts.to && typeof facts.input === 'string' && facts.input.length >= 10 && !facts.example) actions.add('signcheck');
+  return { level, verdict, what, you, events: lines, facts: factsRows, advice, actions: [...actions], token: firstUnknownToken, explorer, call, request };
+}
+
+// Signature check's box text for "Read the call in Signature check": the transaction as a JSON request.
+export function callRequestText(facts = {}) {
+  if (!facts.to || typeof facts.input !== 'string' || facts.input.length < 10) return '';
+  return JSON.stringify({ from: facts.from, to: facts.to, data: facts.input, value: `0x${(facts.value ?? 0n).toString(16)}`, chainId: Number(facts.chainId) || undefined }, null, 2);
 }
 
 function summaryLine({ facts, own, sentByYou, you, events, failed, pending, where, n }) {
@@ -407,6 +503,8 @@ export function txText(result, facts, network = {}) {
     `Result: ${LEVELS[result.level]}. ${result.verdict}.`,
     result.what,
     ...(result.you.length ? ['Your wallet:', ...result.you.map(m => `  ${dir[m.dir]} ${m.text}`)] : []),
+    result.call && facts.to ? `Function called: ${result.call.text}` : '',
+    ...(result.request ? [`${result.request.heading || 'What you asked for'}: ${result.request.verdict}. ${result.request.what}`] : []),
     ...result.events.map(f => `${mark[f.level] || '-'} ${f.text}`),
     ...result.advice.map(a => `- ${a}`),
     result.explorer ? `Explorer: ${result.explorer}` : '',
@@ -425,7 +523,8 @@ export function exampleTransaction(network = {}, own = null, now = Date.now()) {
   const unlimited = `0x${'f'.repeat(64)}`;
   return {
     hash: `0x${'ab'.repeat(32)}`, chainId: Number(network.id) || 84532, checkedAt: now, found: true, example: true,
-    from: thief, to: thief, value: 0n, nonce: 12, type: 2, selector: '0x23b872dd', authorizations: [],
+    from: thief, to: usdc, value: 0n, nonce: 12, type: 2, selector: '0x23b872dd', authorizations: [],
+    input: CALLS.encodeFunctionData('transferFrom(address,address,uint256)', [checksum(me), checksum(thief), 25_000_000n]).toLowerCase(),
     status: 'success', block: 1234567, fee: 21000n * 1000000n, logsCut: false,
     logs: [
       { address: usdc, topics: [TOPICS.transfer, pad(me), pad(thief)], data: amount },

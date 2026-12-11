@@ -46,7 +46,7 @@ import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, loo
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
 import { parseTokenInput, readToken, tokenVerdict, tokenText, exampleFacts, LEVELS as TC_LEVELS } from './token-check.js';
-import { parseTxInput, readTransaction, explainTransaction, txText, exampleTransaction, LEVELS as XC_LEVELS } from './tx-explain.js';
+import { parseTxInput, readTransaction, explainTransaction, txText, exampleTransaction, callRequestText, LEVELS as XC_LEVELS } from './tx-explain.js';
 import { explainRequest, explainMarkdown, checkSignature, proofMessage, cleanDecimals, universalExample } from './sign-check.js';
 import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
@@ -2005,6 +2005,15 @@ function renderTxCheck() {
   const words = { out: 'Out', in: 'In', fee: 'Fee' };
   $('#xc-you').replaceChildren(...result.you.map(m => { const li = el('li', ''); li.append(el('span', `xc-dir is-${m.dir}`, words[m.dir]), el('span', '', m.text)); return li; }));
   show('#xc-you-box', result.you.length > 0);
+  const req = result.request;
+  if (req) {
+    setText('#xc-call-head', req.heading || 'What you asked for'); setText('#xc-call-verdict', req.verdict); setText('#xc-call-what', req.what);
+    $('#xc-call-facts').replaceChildren(...req.facts.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+    show('#xc-call-facts', req.facts.length > 0);
+    $('#xc-call-notes').replaceChildren(...req.notes.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
+    show('#xc-call-notes', req.notes.length > 0);
+  }
+  show('#xc-call-box', !!req);
   $('#xc-flags').replaceChildren(...result.events.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
   show('#xc-flags', result.events.length > 0);
   $('#xc-facts').replaceChildren(...result.facts.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
@@ -2013,6 +2022,7 @@ function renderTxCheck() {
   show('#xc-permissions', result.actions.includes('permissions'));
   show('#xc-health', result.actions.includes('health') && !example);
   show('#xc-token', !!result.token && !example);
+  show('#xc-signcheck', result.actions.includes('signcheck') && !example);
   const link = $('#xc-explorer');
   if (result.explorer && !example) { link.href = result.explorer; show('#xc-explorer', true); } else { link.removeAttribute('href'); show('#xc-explorer', false); }
   show('#xc-copy', !example);
@@ -2060,6 +2070,11 @@ $('#xc-token').addEventListener('click', event => {
   const token = xcState?.result?.token; if (!token) return;
   $('#tc-input').value = token; scrollToCard('#tokencheck-card');
   if (!$('#tc-check').disabled) checkToken(event.currentTarget, token);
+});
+$('#xc-signcheck').addEventListener('click', () => {
+  const text = callRequestText(xcState?.facts); if (!text) return;
+  setScMode('explain'); $('#sc-input').value = text; scrollToCard('#signcheck-card'); renderSignCheck();
+  setText('#sc-status', 'Read from the transaction in Transaction check. In this box, “your wallet” is your connected wallet.');
 });
 $('#xc-copy').addEventListener('click', async () => {
   if (!xcState?.result) return;
