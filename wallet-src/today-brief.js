@@ -21,8 +21,10 @@ const plural = (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
 //             next, headline }); null when no record is open
 //   services: optional service-reliability.js briefReliability() ({ lastAt, stale, block, measured, answering,
 //             down: [{ id, name, since, network }], headline }); null until a services check was kept
+//   health: optional wallet-health.js briefHealth() of the last wallet check kept in this browser, or { unchecked: true }
+//           when the owner's wallet is verified but was never checked here; null leaves the tile out
 //   now: the current time in ms (for "checked n minutes ago")
-export function todayBrief({ overview = {}, dates = {}, privacy = {}, outside = {}, session = null, wallet = null, support = null, rollback = null, services = null, now = Date.now() } = {}) {
+export function todayBrief({ overview = {}, dates = {}, privacy = {}, outside = {}, session = null, wallet = null, support = null, rollback = null, services = null, health = null, now = Date.now() } = {}) {
   const o = { done: 0, total: 0, percent: 0, yours: 0, yoursDone: 0, failed: 0, ...overview };
   const d = { overdue: 0, today: 0, soon: 0, upcoming: 0, items: [], ...dates };
   const p = { open: 0, overdue: 0, dueSoon: 0, ...privacy };
@@ -41,8 +43,12 @@ export function todayBrief({ overview = {}, dates = {}, privacy = {}, outside = 
   // the rollback plan names as a reason to stop. It ranks after a rollback trigger, before the rest.
   const sv = services && services.lastAt ? services : null;
   const svBlock = sv && sv.block && !sv.stale && sv.down.length;
+  // A wallet check from the last week that found an upgrade the owner has not confirmed (the drainer trick) or the
+  // wallet on USDC's block list comes right after a real rollback: funds may be at risk.
+  const hAlarm = health && health.alarm ? health.alarm : null;
   let tone = 'calm', headline;
   if (rb && !rb.practice) { tone = 'overdue'; headline = rb.headline; }
+  else if (hAlarm) { tone = 'overdue'; headline = hAlarm.headline; }
   else if (stopAlerts.length && svBlock) { tone = 'overdue'; headline = stopAlerts.length === 1 ? `Rollback trigger: “${stopAlerts[0].title}” came from ${stopAlerts[0].people} pilot users within a day, and ${sv.headline}` : `Rollback trigger: ${stopAlerts.length} complaints each came from two or more pilot users within a day, and ${sv.headline}`; }
   else if (svBlock) { tone = 'overdue'; headline = sv.headline; }
   else if (stopAlerts.length) { tone = 'overdue'; headline = stopAlerts.length === 1 ? `Rollback trigger: “${stopAlerts[0].title}” came from ${stopAlerts[0].people} pilot users within a day. Turn off real-money sending and follow the rollback plan, or mark it explained.` : `Rollback trigger: ${stopAlerts.length} complaints each came from two or more pilot users within a day. Turn off real-money sending and follow the rollback plan, or mark them explained.`; }
@@ -74,6 +80,11 @@ export function todayBrief({ overview = {}, dates = {}, privacy = {}, outside = 
       tone: w.failed ? 'overdue' : w.total && !open ? 'done' : 'info',
     });
   }
+  if (health && (health.unchecked || health.latest)) {
+    stats.push(health.unchecked
+      ? { id: 'health', value: '—', label: 'wallet health', detail: 'not checked yet', tone: 'info' }
+      : { id: 'health', value: health.value, label: 'wallet health checks fine', detail: health.detail, tone: health.tone });
+  }
   if (sp) {
     stats.push({
       id: 'support', value: String(sp.last24), label: sp.last24 === 1 ? 'pilot support request today' : 'pilot support requests today',
@@ -102,7 +113,7 @@ export function todayBrief({ overview = {}, dates = {}, privacy = {}, outside = 
   const urgent = (d.items || []).filter(i => i.state === 'overdue' || i.state === 'today' || i.state === 'soon');
   // Open support alerts, rollback triggers first (the page lists them with a button to the tally).
   const supportAlerts = [...stopAlerts, ...checkAlerts];
-  return { tone, headline, stats, urgent, supportAlerts, rollback: rb, services: sv && sv.down.length && !sv.stale ? sv : null };
+  return { tone, headline, stats, urgent, supportAlerts, rollback: rb, services: sv && sv.down.length && !sv.stale ? sv : null, health: health && health.latest ? health : null };
 }
 
 // Fixed words for what the last status check said about the newest transfer sent from FYNX (pilot register
@@ -122,6 +133,7 @@ export function briefText(b, { today = '' } = {}) {
     lines.push('', 'Services:');
     for (const x of b.services.down) lines.push(`- Not answering at the last check: ${x.name}`);
   }
+  if (b.health) lines.push('', b.health.line);
   if (b.supportAlerts?.length) {
     lines.push('', 'Pilot support:');
     for (const a of b.supportAlerts) lines.push(`- ${a.level === 'stop' ? `Rollback trigger: ${a.title} (${a.people} pilot users within a day)` : `To explain within 1 hour: ${a.title}`}`);

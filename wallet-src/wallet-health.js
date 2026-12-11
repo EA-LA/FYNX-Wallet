@@ -170,3 +170,92 @@ export function healthText(result, facts, network = {}) {
     'Read-only check from the owner workspace. Nothing was signed or sent.',
   ].join('\n');
 }
+
+// ---- The last result, kept in this browser so Today and the emergency plan can show it after the page is closed. ----
+// One small record per network and wallet: the network's name, the SHORT wallet address, when it was checked, the
+// verdict, the counts and which checks were not fine (fixed ids). No balances, no amounts, no full address.
+export const MEMO_KEY = 'fynx-owner-wallet-health-v1';
+export const MAX_MEMOS = 8;
+// A security finding (unconfirmed smart-account upgrade, USDC block list) leads Today for this long after the check.
+export const ALARM_DAYS = 7;
+// After this long the kept result is old: Today asks for a new check.
+export const MEMO_STALE_DAYS = 30;
+const DAY_MS = 86400000;
+const PROBLEMS = {
+  'upgrade:bad': 'a smart-account upgrade you have not confirmed',
+  'usdc:bad': 'the wallet on USDC’s block list',
+  'fees:bad': 'no ETH for network fees',
+  'fees:warn': 'little ETH left for network fees',
+  'waiting:warn': 'transactions waiting',
+};
+const ALARMS = ['upgrade:bad', 'usdc:bad'];
+const SHORT = /^0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4}$/;
+const memoKey = m => `${m.chainId}:${m.short.toLowerCase()}`;
+const cleanName = v => (typeof v === 'string' ? v.replace(/[^\p{L}\p{N} ().-]/gu, '').trim().slice(0, 40) : '');
+
+export function cleanHealthMemos(raw, now = Date.now()) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set(), out = [];
+  const items = raw.filter(m => m && typeof m === 'object'
+    && Number.isSafeInteger(m.chainId) && m.chainId > 0 && typeof m.short === 'string' && SHORT.test(m.short)
+    && cleanName(m.network) && Number.isFinite(m.at) && m.at <= now + 5 * 60000 && m.at > now - 400 * DAY_MS
+    && ['good', 'warn', 'bad'].includes(m.verdict)
+    && [m.good, m.scored].every(n => Number.isInteger(n) && n >= 0 && n <= 10) && m.good <= m.scored
+    && Array.isArray(m.problems) && m.problems.every(p => Object.hasOwn(PROBLEMS, p)))
+    .sort((a, b) => b.at - a.at);
+  for (const m of items) {
+    const k = memoKey(m); if (seen.has(k)) continue; seen.add(k);
+    out.push({ chainId: m.chainId, network: cleanName(m.network), short: m.short, at: m.at, verdict: m.verdict, good: m.good, scored: m.scored, problems: [...new Set(m.problems)] });
+    if (out.length >= MAX_MEMOS) break;
+  }
+  return out;
+}
+
+// Keep (or update) the record for this network and wallet. An older reading never replaces a newer one.
+export function rememberHealth(memos, facts, result, network = {}, now = Date.now()) {
+  const list = cleanHealthMemos(memos, now);
+  const short = facts ? shortAddr(facts.address) : '';
+  if (!facts || !result || !short || !cleanName(network.name)) return list;
+  const memo = {
+    chainId: Number(facts.chainId), network: cleanName(network.name), short, at: facts.checkedAt,
+    verdict: result.verdict, good: result.good, scored: result.scored,
+    problems: result.checks.filter(c => c.state === 'bad' || c.state === 'warn').map(c => `${c.id}:${c.state}`).filter(p => Object.hasOwn(PROBLEMS, p)),
+  };
+  const old = list.find(m => memoKey(m) === memoKey(memo));
+  if (old && old.at > memo.at) return list;
+  return cleanHealthMemos([memo, ...list.filter(m => m !== old)], now);
+}
+
+const agoText = (at, now) => {
+  const mins = Math.max(0, Math.floor((now - at) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 48 * 60) return `${Math.floor(mins / 60)} h ago`;
+  return `${Math.floor(mins / 1440)} days ago`;
+};
+export const problemWords = p => PROBLEMS[p] || '';
+const joinWords = list => (list.length <= 1 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`);
+
+// What Today and the emergency plan show. null when nothing was ever checked in this browser.
+//   latest: the newest kept record; alarm: the newest record from the last ALARM_DAYS days with a security finding
+//   (an unconfirmed smart-account upgrade or the USDC block list), with a headline; stale: latest older than
+//   MEMO_STALE_DAYS; value / detail / tone for the Today tile; line for the emergency plan.
+export function briefHealth(memos, now = Date.now()) {
+  const list = cleanHealthMemos(memos, now);
+  if (!list.length) return null;
+  const latest = list[0];
+  const ago = agoText(latest.at, now);
+  const stale = now - latest.at > MEMO_STALE_DAYS * DAY_MS;
+  const alarmMemo = list.find(m => now - m.at <= ALARM_DAYS * DAY_MS && m.problems.some(p => ALARMS.includes(p)));
+  const alarm = alarmMemo ? {
+    ...alarmMemo,
+    words: alarmMemo.problems.filter(p => ALARMS.includes(p)).map(problemWords),
+    headline: `Your wallet check found ${joinWords(alarmMemo.problems.filter(p => ALARMS.includes(p)).map(problemWords))} (${alarmMemo.short} on ${alarmMemo.network}, ${agoText(alarmMemo.at, now)}). If you did not do this yourself, follow the emergency plan now.`,
+  } : null;
+  const words = latest.problems.map(problemWords);
+  const detail = `${words.length ? `${words[0]}${words.length > 1 ? ` (+${words.length - 1})` : ''} · ` : ''}${latest.network} · checked ${ago}${stale ? ' · check again' : ''}`;
+  const tone = latest.verdict === 'bad' ? 'overdue' : latest.verdict === 'warn' || stale ? 'soon' : 'done';
+  const result = latest.verdict === 'good' ? 'healthy' : latest.verdict === 'bad' ? `${words.length ? `found ${joinWords(words)}` : 'needs you'}` : `worth a look: ${joinWords(words)}`;
+  const line = `Last wallet check: ${latest.short} on ${latest.network}, ${ago}: ${result}.${stale ? ' That is old; check again.' : ''}`;
+  return { latest, alarm, stale, ago, value: `${latest.good}/${latest.scored}`, detail, tone, line, others: list.length - 1 };
+}

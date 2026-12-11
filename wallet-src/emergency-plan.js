@@ -123,6 +123,7 @@ export const SCENARIOS = [
     steps: s => [
       { text: 'Stop: do not sign or approve anything else. Disconnect the site in your wallet’s connected-sites settings.' },
       { text: 'If a transaction went through, paste its ID into Crypto tools → “What did this transaction do?”: it lists what left your wallet, which permissions it gave and whether your wallet was upgraded to a smart account.', action: 'txcheck' },
+      { text: 'Account security → “Is your wallet healthy?”: Check my wallet says at once whether your wallet was upgraded to a smart account (the drainer trick), whether a transaction is still waiting, and whether there is ETH left for fees to move what remains.', action: 'health' },
       { text: 'Crypto tools → “Who can spend your USDC?”: read the permissions and set any you do not recognise to zero (Revoke swap allowance for the swap router, or your wallet’s own revoke option).', action: 'spend' },
       { text: 'A signed message cannot be cancelled. If it might allow spending (for example a “permit”), move funds to a fresh wallet. If you typed your recovery phrase anywhere, follow the wallet scenario above.' },
       { text: 'Report the site, and if it pretends to be FYNX, follow the incident procedure (fake FYNX site).', links: ['reportPhish', 'incident'] },

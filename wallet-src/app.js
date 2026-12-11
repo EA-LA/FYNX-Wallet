@@ -56,7 +56,7 @@ import { pilotList, inviteCSV, decidedPilot, openStopRequests, pilotSummary, hea
 import { buildIndex as buildFindIndex, search as findSearch, highlight as findHighlight, resultLabel as findLabel, countLine as findCountLine, moveActive as findMove, cleanQuery as findClean, KIND_LABELS as FIND_KINDS, TAB_NAMES as FIND_TABS } from './workspace-search.js';
 import { launchChips, walletChips, securityChips, waitlistChips, guideItems, activeIndex, itemLabel, GUIDE_TABS, cleanResume, rememberPart, resumeTarget } from './section-guide.js';
 import { addressFlags, checkCounts, matchesCheck, checkSummaryLine, testSignupCheck, findRemoveNote, removalRecheck, findRemoveResult, accessReply, deletionReply, CHECKS } from './waitlist-care.js';
-import { readWalletHealth, walletHealth, healthAge, healthText, cleanAcks as cleanUpgradeAcks, acknowledge as ackUpgrade, unacknowledge as unackUpgrade, ACK_KEY as UPGRADE_ACK_KEY, shortAddr as healthShort } from './wallet-health.js';
+import { readWalletHealth, walletHealth, healthAge, healthText, cleanAcks as cleanUpgradeAcks, acknowledge as ackUpgrade, unacknowledge as unackUpgrade, ACK_KEY as UPGRADE_ACK_KEY, shortAddr as healthShort, MEMO_KEY as HEALTH_MEMO_KEY, cleanHealthMemos, rememberHealth, briefHealth, problemWords } from './wallet-health.js';
 
 const $ = selector => document.querySelector(selector);
 const setText = (id, text) => { $(id).textContent = text; };
@@ -99,6 +99,11 @@ let measuredFees = [];
 // own "I set this upgrade up myself" confirmations (this browser only: network, wallet, upgrade contract, day).
 let walletCheck = null, upgradeAcks = {};
 try { upgradeAcks = cleanUpgradeAcks(JSON.parse(localStorage.getItem(UPGRADE_ACK_KEY) || '{}')); } catch { upgradeAcks = {}; }
+// The last wallet-check result per network and wallet (short address, verdict, counts, check ids; no amounts), so
+// Today and the emergency plan can show it after a reload.
+let healthMemos = [];
+try { healthMemos = cleanHealthMemos(JSON.parse(localStorage.getItem(HEALTH_MEMO_KEY) || '[]')); } catch { healthMemos = []; }
+function saveHealthMemos() { try { if (healthMemos.length) localStorage.setItem(HEALTH_MEMO_KEY, JSON.stringify(healthMemos)); else localStorage.removeItem(HEALTH_MEMO_KEY); } catch { /* kept for this page only */ } }
 function saveUpgradeAcks() { try { if (Object.keys(upgradeAcks).length) localStorage.setItem(UPGRADE_ACK_KEY, JSON.stringify(upgradeAcks)); else localStorage.removeItem(UPGRADE_ACK_KEY); } catch { /* kept for this page only */ } }
 try { measuredFees = cleanMeasured(JSON.parse(localStorage.getItem(GAS_KEY) || '[]')); } catch { measuredFees = []; }
 function saveMeasuredFees() { try { if (measuredFees.length) localStorage.setItem(GAS_KEY, JSON.stringify(measuredFees)); else localStorage.removeItem(GAS_KEY); } catch { /* kept for this page only */ } }
@@ -412,8 +417,11 @@ function renderWalletHealth() {
     score.setAttribute('aria-label', 'Wallet health not checked yet');
     setText('#wh-headline', connected ? `Ready to check ${healthShort(connection.address)} on ${connection.network.name}.` : 'Connect your wallet in Crypto tools, then press Check my wallet.');
     setText('#wh-when', ''); $('#wh-check').textContent = 'Check my wallet';
+    renderHealthKept();
     return;
   }
+  const kept = rememberHealth(healthMemos, saved.facts, result, saved.network);
+  if (JSON.stringify(kept) !== JSON.stringify(healthMemos)) { healthMemos = kept; saveHealthMemos(); renderHealthKept(); try { renderTodayBrief(); renderEmergencyPlan(); } catch { /* drawn once the page has loaded */ } }
   num.textContent = `${result.good}/${result.scored}`; of.textContent = result.verdict === 'good' ? 'all fine' : 'checks fine';
   score.append(num, of); score.className = `sec-score ${result.verdict === 'good' ? 'is-done' : result.verdict === 'bad' ? 'is-bad' : ''}`;
   score.setAttribute('aria-label', `${result.good} of ${result.scored} wallet checks fine`);
@@ -442,6 +450,32 @@ function renderWalletHealth() {
   const age = healthAge(saved.facts.checkedAt);
   setText('#wh-when', `${age.text}${age.stale ? ': things change block by block, check again before you rely on it.' : '.'} Only the network your wallet is on now is checked; switch network in Crypto tools to check another.`);
   $('#wh-check').textContent = 'Check again';
+  renderHealthKept();
+}
+function openWalletHealth() { if ($('#tab-security').hidden) selectTab('security'); jumpToSection('#wallet-health'); }
+// "Kept in this browser": the last result on each network and wallet, with Forget.
+function renderHealthKept() {
+  const box = document.getElementById('wh-kept'); if (!box) return;
+  const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+  box.replaceChildren();
+  const now = Date.now(), list = cleanHealthMemos(healthMemos, now);
+  show('#wh-kept', list.length > 0);
+  if (!list.length) return;
+  box.append(el('h3', '', 'Last results kept in this browser'));
+  const ul = el('ul', 'wh-kept-list');
+  for (const m of list) {
+    const b = briefHealth([m], now);
+    const li = el('li', `is-${m.verdict}`);
+    li.append(el('strong', '', `${m.network} · ${m.short}`), el('span', '', `${b.value} fine · ${m.problems.length ? m.problems.map(problemWords).join('; ') : 'healthy'} · checked ${b.ago}`));
+    ul.append(li);
+  }
+  const forget = el('button', 'text-button', 'Forget kept results'); forget.type = 'button'; forget.id = 'wh-forget';
+  forget.addEventListener('click', () => {
+    healthMemos = []; saveHealthMemos(); renderHealthKept(); renderTodayBrief(); renderEmergencyPlan();
+    setText('#wh-status', 'Kept wallet-check results forgotten in this browser. The check on screen stays until you leave.');
+    document.getElementById('wh-check')?.focus();
+  });
+  box.append(ul, el('p', 'hint', 'Network, short address, when, and which checks were not fine. Today shows the newest; a security finding leads Today for 7 days.'), forget);
 }
 $('#wh-check').addEventListener('click', event => run(event.currentTarget, async checkSession => {
   const current = connection;
@@ -625,6 +659,7 @@ function emergencyAction(action) {
   if (action === 'access') { openAccessService('google'); return; }
   if (action === 'mainnet') { selectTab('wallet'); scrollToCard('#mainnet-card'); return; }
   if (action === 'spend') { selectTab('wallet'); scrollToCard('#permissions-card'); return; }
+  if (action === 'health') { openWalletHealth(); return; }
   if (action === 'txcheck') { selectTab('wallet'); scrollToCard('#txcheck-card'); $('#xc-input')?.focus({ preventScroll: true }); return; }
   if (action === 'drill') { selectTab('launch'); scrollToCard('#launch-drill'); return; }
   if (action === 'restore') { selectTab('launch'); openGate('wallet-recovery'); return; }
@@ -639,7 +674,7 @@ function openEmergencyPlan(scenario = '') {
   const focus = scenario ? target?.querySelector('summary') : document.getElementById('ep-download');
   focus?.focus({ preventScroll: true });
 }
-const EMERGENCY_GO = { passkeys: 'Go to Passkeys ↓', access: 'Open the access review ↑', mainnet: 'Open Real-money sending ↗', spend: 'Open “Who can spend your USDC?” ↗', txcheck: 'Open the transaction check ↗', drill: 'Open the incident practice run ↗', restore: 'Open that launch test ↗', revoke: 'Open that launch test ↗' };
+const EMERGENCY_GO = { passkeys: 'Go to Passkeys ↓', access: 'Open the access review ↑', mainnet: 'Open Real-money sending ↗', spend: 'Open “Who can spend your USDC?” ↗', txcheck: 'Open the transaction check ↗', health: 'Check my wallet now ↑', drill: 'Open the incident practice run ↗', restore: 'Open that launch test ↗', revoke: 'Open that launch test ↗' };
 const EMERGENCY_FIX = { passkeys: 'Go to Add a passkey ↓', access: 'Open the access review ↑', drill: 'Start a practice run ↗', restore: 'Open the restore test ↗', revoke: 'Open the revoke test ↗' };
 function renderEmergencyPlan() {
   scheduleGuide();
@@ -664,6 +699,7 @@ function renderEmergencyPlan() {
     for (const step of sc.steps) {
       const item = el('li', step.urgent ? 'is-urgent' : ''); item.append(el('span', '', step.text));
       if (step.links.length) { const links = el('div', 'ar-links'); for (const [label, href] of step.links) { const a = el('a', 'text-button', `${label} ↗`); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; links.append(a); } item.append(links); }
+      if (step.action === 'health') { const h = briefHealth(healthMemos); if (h) item.append(el('br'), el('span', `ep-last is-${h.latest.verdict}`, h.line)); }
       if (step.action) { const b = el('button', 'text-button ep-go', EMERGENCY_GO[step.action]); b.type = 'button'; b.addEventListener('click', () => emergencyAction(step.action)); item.append(el('br'), b); }
       ol.append(item);
     }
@@ -3452,6 +3488,7 @@ const TODAY_TARGETS = {
   support: () => goTo('launch', '#spb-tally'),
   rollback: () => openRollback(),
   services: () => goTo('launch', '#services'),
+  health: () => openWalletHealth(),
 };
 function currentTodayBrief() {
   const today = localToday();
@@ -3464,7 +3501,8 @@ function currentTodayBrief() {
     wallet: { ...walletTests(launchPlan, launchRecords), lastSent: lastSentFromFynx() },
     support: briefSupport(tallySummary(supportTally)),
     rollback: briefRollback(rollbackLog),
-    services: briefReliability(serviceLog), now: Date.now(),
+    services: briefReliability(serviceLog),
+    health: briefHealth(healthMemos) || (session?.wallet ? { unchecked: true } : null), now: Date.now(),
   });
 }
 // Newest transfer this browser remembers submitting from FYNX (pilot register; public facts only).
@@ -3563,6 +3601,12 @@ function renderTodayBrief() {
   head.append(title, open);
   box.append(head, el('p', `tb-headline is-${b.tone}`, b.headline));
   if (b.supportAlerts.length) box.append(todaySupportBlock(b.supportAlerts));
+  if (b.health?.alarm && b.headline === b.health.alarm.headline) {
+    const row = el('div', 'tb-support-actions tb-health-actions');
+    const check = el('button', 'text-button', 'Check my wallet again'); check.type = 'button'; check.addEventListener('click', () => TODAY_TARGETS.health());
+    const plan = el('button', 'text-button', 'Open the emergency plan'); plan.type = 'button'; plan.addEventListener('click', () => openEmergencyPlan(b.health.alarm.problems.includes('upgrade:bad') ? 'phishing' : ''));
+    row.append(check, plan); box.append(row);
+  }
   const stats = el('ul', `tb-stats has-${b.stats.length}`);
   for (const s of b.stats) {
     const li = el('li'), btn = el('button', `tb-stat is-${s.tone}`); btn.type = 'button'; btn.dataset.today = s.id;

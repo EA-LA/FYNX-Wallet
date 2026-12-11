@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-11 20:45 UTC — [autopilot] Wallet health now shows on Today and in the emergency plan
+
+- Owner workspace → Dashboard → Today has a new "wallet health" tile with the result of your last wallet check (how many checks were fine, what was not, which network, how long ago). It says "not checked yet" if your wallet is verified but was never checked in this browser, and asks you to check again after 30 days.
+- If a wallet check in the last 7 days found a "smart account" upgrade you did not confirm (the trick drainer scams use) or found your wallet on USDC's block list, that becomes the first line on Today, with buttons to check again and to open the emergency plan.
+- Account security → "Is your wallet healthy?" now lists the last result kept for each network, with "Forget kept results". Only the network, short address, time and which checks were not fine are kept in this browser: no balances, no full address.
+- Emergency plan → "You approved or signed something you did not expect" has a new step, "Check my wallet now", showing your last result right under it (also in the downloaded emergency sheet).
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Dashboard and Account security tabs).
+
 ## 2026-12-11 16:15 UTC — [autopilot] Transaction check: "Did it happen as asked?"
 
 - Owner workspace → Crypto tools → Transaction check: for a transaction your wallet sent, FYNX now compares what you asked for with what actually happened on the network, and says so in plain words under a new "Did it happen as asked?" list.
