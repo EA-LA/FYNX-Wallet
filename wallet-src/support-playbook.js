@@ -97,10 +97,11 @@ export const SITUATIONS = [
     words: ['did not send', "didn't send", 'didnt send', 'not me', 'stolen', 'hacked', 'drained', 'missing funds', 'funds gone', 'money gone', 'balance is zero', 'empty wallet', 'unauthorized', 'unauthorised'],
     ask: ['the network and the transaction ID of the transfer they do not recognise', 'whether they recently approved an app, signed a message or shared their words'],
     check: [
+      'Paste the transaction ID and the customer’s wallet into Crypto tools → “What did this transaction do?”: it shows what left their wallet, who sent the transaction and any permission or smart-account upgrade behind it.',
       'Look the transaction up on the network. If the customer’s own wallet signed it, the wallet’s keys or an approval were misused: FYNX cannot reverse it.',
       'Reconcile the pilot: a transfer that FYNX did not start, or one above the pilot limit, is a rollback trigger.',
     ],
-    actions: [{ kind: 'lookup', label: 'Open Track confirmation ↗' }, { kind: 'reconcile', label: 'Open Reconciliation ↗' }, { kind: 'mainnet', label: 'Open Real-money sending ↗' }, { kind: 'doc', link: 'rollback', label: 'When to roll back ↗' }],
+    actions: [{ kind: 'txcheck', label: 'What did the transaction do? ↗' }, { kind: 'lookup', label: 'Open Track confirmation ↗' }, { kind: 'reconcile', label: 'Open Reconciliation ↗' }, { kind: 'mainnet', label: 'Open Real-money sending ↗' }, { kind: 'doc', link: 'rollback', label: 'When to roll back ↗' }],
     escalate: 'If you cannot explain it within 1 hour, turn off real-money sending and follow the rollback plan.',
     rollback: true,
     reply: () => [
@@ -119,7 +120,7 @@ export const SITUATIONS = [
       'An approval lets that app take the token later. The customer removes it in their own wallet app (many wallets list approvals) or on the block explorer’s token approval page, paying a small network fee.',
       'If funds already moved, switch to “Money left the wallet”.',
     ],
-    actions: [{ kind: 'signcheck', label: 'Open Signature check ↗' }, { kind: 'lookup', label: 'Open Track confirmation ↗' }],
+    actions: [{ kind: 'signcheck', label: 'Open Signature check ↗' }, { kind: 'txcheck', label: 'What did the transaction do? ↗' }, { kind: 'lookup', label: 'Open Track confirmation ↗' }],
     escalate: 'If the site used FYNX’s name or look, treat it like “Someone pretending to be FYNX” and warn the pilot group.',
     reply: () => [
       'Thank you for telling us. Please do not sign anything else from that site.',

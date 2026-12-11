@@ -1,0 +1,436 @@
+// Transaction check (Crypto tools → "What did this transaction do?"): read-only facts about ONE transaction that is
+// already on a network, turned into plain words: what left and arrived in your wallet, which permissions it gave or
+// removed, whether it upgraded a wallet to a "smart account", and what looks wrong.
+//
+// Why: Track says whether a transaction confirmed; it does not say what it did. When the owner, or a pilot customer,
+// says "something happened to my wallet" or "I signed something and now my tokens are gone", the first question is
+// what that transaction actually changed. Drainer scams leave the same marks every time: an unlimited approval or an
+// "all your NFTs" permission to an unknown address, tokens taken out by a transaction someone else sent, an EIP-7702
+// upgrade to an unknown contract, a zero-value "transfer" from a look-alike address (address poisoning).
+//
+// Pure helpers: the network is reached only through the `request` function the page passes in (the connected
+// wallet's read calls: eth_getTransactionByHash, eth_getTransactionReceipt, eth_call for token symbols). Nothing
+// here signs, sends, approves, revokes or saves anything.
+import { getAddress, id as topicOf, verifyAuthorization } from 'ethers';
+import { looksSecret } from './launch-tracker.js';
+import { decodeText, decodeUint, unitsText, advertises, oddCharacters, claimedTicker, SELECTORS } from './token-check.js';
+import { knownAddresses, UNLIMITED_FROM, PERMIT2 } from './sign-check.js';
+import { isLookalike } from './address-check.js';
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const HASH = /^0x[0-9a-fA-F]{64}$/;
+const QUANTITY = /^0x[0-9a-fA-F]{1,64}$/;
+const WORD = /^0x[0-9a-fA-F]{64}$/;
+const DATA = /^0x(?:[0-9a-fA-F]{2})*$/;
+const ZERO = '0x0000000000000000000000000000000000000000';
+
+// Event signatures, worked out from their standard definitions (ERC-20, ERC-721, ERC-1155, WETH, Uniswap Permit2).
+export const TOPICS = Object.freeze({
+  transfer: topicOf('Transfer(address,address,uint256)'),
+  approval: topicOf('Approval(address,address,uint256)'),
+  approvalForAll: topicOf('ApprovalForAll(address,address,bool)'),
+  transferSingle: topicOf('TransferSingle(address,address,address,uint256,uint256)'),
+  transferBatch: topicOf('TransferBatch(address,address,address,uint256[],uint256[])'),
+  deposit: topicOf('Deposit(address,uint256)'),
+  withdrawal: topicOf('Withdrawal(address,uint256)'),
+  permit2Approval: topicOf('Approval(address,address,address,uint160,uint48)'),
+  permit2Lockdown: topicOf('Lockdown(address,address,address)'),
+});
+export const LEVELS = Object.freeze({ danger: 'Act now', caution: 'Check carefully', safe: 'Looks as expected', info: 'Nothing alarming found' });
+// Limits that keep one odd transaction from flooding the page or the network connection.
+export const MAX_LOGS = 300;
+export const MAX_TOKENS = 8;
+export const MAX_LINES = 40;
+// A received amount of an unknown token at or below this many whole units, sent by a transaction you did not send,
+// is the "dust" pattern of address poisoning. Zero is the clearest case.
+const DUST_WHOLE = 1n;
+
+const lower = a => (typeof a === 'string' && ADDRESS.test(a) ? a.toLowerCase() : null);
+const checksum = a => { try { return getAddress(String(a).toLowerCase()); } catch { return String(a || ''); } };
+export const shortAddr = a => (lower(a) ? (c => `${c.slice(0, 6)}…${c.slice(-4)}`)(checksum(a)) : '');
+const big = v => (typeof v === 'string' && QUANTITY.test(v) ? BigInt(v) : null);
+const num = v => { const b = big(v); return b !== null && b <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(b) : null; };
+const topicAddress = t => (typeof t === 'string' && WORD.test(t) && /^0x0{24}/i.test(t) ? `0x${t.slice(26).toLowerCase()}` : null);
+const words = data => (typeof data === 'string' && DATA.test(data) ? (data.slice(2).match(/.{64}/g) || []).map(w => BigInt(`0x${w}`)) : []);
+const plural = (n, word, many = `${word}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? word : many}`;
+
+// What the owner pasted: a transaction ID (0x + 64 hex) or a block-explorer link to one (…/tx/0x…).
+// Returns { hash } | { error } | { secret: true } | { empty: true }.
+export function parseTxInput(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { empty: true };
+  if (looksSecret(text)) return { secret: true };
+  if (text.length > 400) return { error: 'That is too long for a transaction ID. Paste just the ID (0x and 64 characters) or its block-explorer link.' };
+  const hashes = [...new Set((text.match(/0x[0-9a-fA-F]{64}(?![0-9a-fA-F])/g) || []).map(h => h.toLowerCase()))];
+  if (hashes.length === 1) return { hash: hashes[0] };
+  if (hashes.length > 1) return { error: 'That has more than one transaction ID in it. Paste only one.' };
+  if (/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/.test(text)) return { error: 'That is a wallet or contract address (0x and 40 characters), not a transaction. Token check reads token addresses; paste a transaction ID (0x and 64 characters) here.' };
+  return { error: 'Paste a transaction ID: 0x followed by 64 letters and numbers, or the transaction’s page link from the block explorer.' };
+}
+
+// ---- Reading ----
+// The transaction and its receipt are read once; then the symbol and decimals of up to MAX_TOKENS token contracts
+// that moved or were approved (USDC and WETH come from the contracts FYNX pins, without asking).
+export async function readTransaction(request, hash, network = {}, { now = Date.now() } = {}) {
+  if (!HASH.test(String(hash || ''))) throw new Error('Paste a transaction ID first.');
+  if (!Number.isSafeInteger(Number(network.id)) || !network.name) throw new Error('Connect your wallet on a supported network first.');
+  const h = hash.toLowerCase();
+  const [tx, receipt] = await Promise.all([
+    request({ method: 'eth_getTransactionByHash', params: [h] }),
+    request({ method: 'eth_getTransactionReceipt', params: [h] }).catch(() => null),
+  ]);
+  const base = { hash: h, chainId: Number(network.id), checkedAt: now };
+  if (!tx) return { ...base, found: false };
+  if (typeof tx !== 'object' || String(tx.hash || '').toLowerCase() !== h || !lower(tx.from)) throw new Error('The network gave an unreadable answer. Try again in a moment.');
+  const facts = {
+    ...base, found: true,
+    from: lower(tx.from), to: lower(tx.to), value: big(tx.value) ?? 0n, nonce: num(tx.nonce),
+    type: num(tx.type) ?? 0,
+    selector: typeof tx.input === 'string' && /^0x[0-9a-fA-F]{8}/.test(tx.input) ? tx.input.slice(0, 10).toLowerCase() : null,
+    authorizations: readAuthorizations(tx.authorizationList),
+    status: 'pending', block: null, fee: null, logs: [], logsCut: false, tokens: {},
+  };
+  if (receipt && receipt.blockNumber) {
+    if (String(receipt.transactionHash || '').toLowerCase() !== h || !['0x0', '0x1'].includes(receipt.status)) throw new Error('The network gave an unreadable answer. Try again in a moment.');
+    facts.status = receipt.status === '0x1' ? 'success' : 'failed';
+    facts.block = num(receipt.blockNumber);
+    const gasUsed = big(receipt.gasUsed), price = big(receipt.effectiveGasPrice) ?? big(tx.gasPrice), l1 = big(receipt.l1Fee);
+    facts.fee = gasUsed !== null && price !== null ? gasUsed * price + (l1 ?? 0n) : null;
+    const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
+    facts.logsCut = logs.length > MAX_LOGS;
+    facts.logs = logs.slice(0, MAX_LOGS).map(cleanLog).filter(Boolean);
+    if (facts.to === null && lower(receipt.contractAddress)) facts.created = lower(receipt.contractAddress);
+  }
+  facts.tokens = await readTokens(request, tokenAddresses(facts.logs), network);
+  return facts;
+}
+
+function cleanLog(log) {
+  const address = lower(log?.address);
+  const topics = Array.isArray(log?.topics) ? log.topics.filter(t => typeof t === 'string' && WORD.test(t)).map(t => t.toLowerCase()) : [];
+  if (!address || !topics.length || topics.length !== (log.topics || []).length || topics.length > 4) return null;
+  const data = typeof log.data === 'string' && DATA.test(log.data) && log.data.length <= 2 + 64 * 64 ? log.data.toLowerCase() : '0x';
+  return { address, topics, data };
+}
+
+// EIP-7702 (type 4) transactions carry signed authorizations: "my wallet now runs the code at this address". The
+// signing wallet (the "authority") is recovered from each signature; it is often not the one sending the transaction.
+function readAuthorizations(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 10).map(a => {
+    const address = lower(a?.address);
+    const chainId = big(a?.chainId), nonce = big(a?.nonce);
+    if (!address || chainId === null || nonce === null) return null;
+    let authority = null;
+    try {
+      const yParity = num(a.yParity ?? a.v);
+      authority = lower(verifyAuthorization({ address: checksum(address), chainId, nonce }, { r: a.r, s: a.s, yParity: yParity === 27 || yParity === 28 ? yParity - 27 : yParity }));
+    } catch { authority = null; }
+    return { address, chainId: Number(chainId), authority };
+  }).filter(Boolean);
+}
+
+// Token contracts worth naming: those that emitted transfers or approvals (Permit2 approvals name their token in a topic).
+export function tokenAddresses(logs = []) {
+  const out = [];
+  const add = a => { const k = lower(a); if (k && !out.includes(k)) out.push(k); };
+  for (const l of logs) {
+    const t0 = l.topics[0];
+    if (t0 === TOPICS.transfer || t0 === TOPICS.approval || t0 === TOPICS.deposit || t0 === TOPICS.withdrawal) add(l.address);
+    else if (t0 === TOPICS.permit2Approval && lower(l.address) === PERMIT2) add(topicAddress(l.topics[2]));
+  }
+  return out;
+}
+
+export function pinnedToken(address, network = {}) {
+  const k = lower(address);
+  if (k && k === lower(network.usdc)) return { symbol: 'USDC', decimals: 6, official: true };
+  if (k && k === lower(network.weth)) return { symbol: 'WETH', decimals: 18, official: true };
+  return null;
+}
+
+async function readTokens(request, addresses, network) {
+  const tokens = {};
+  const ask = addresses.filter(a => !pinnedToken(a, network)).slice(0, MAX_TOKENS);
+  for (const a of addresses) { const p = pinnedToken(a, network); if (p) tokens[a] = p; }
+  const call = (to, data) => request({ method: 'eth_call', params: [{ to, data }, 'latest'] }).catch(() => null);
+  const answers = await Promise.all(ask.map(a => Promise.all([call(a, SELECTORS.symbol), call(a, SELECTORS.decimals)])));
+  ask.forEach((a, i) => {
+    const [symbol, decimals] = answers[i];
+    const dec = decodeUint(decimals, 255n);
+    tokens[a] = { symbol: decodeText(symbol), decimals: dec !== null && dec <= 36n ? Number(dec) : null, official: false };
+  });
+  return tokens;
+}
+
+// ---- Decoding the receipt ----
+// Each event: { kind, token, from, to, amount, tokenId, spender, operator, approved, expiration, standard }.
+export function decodeEvents(logs = []) {
+  const out = [];
+  for (const l of logs) {
+    const [t0, t1, t2, t3] = l.topics;
+    const w = words(l.data);
+    if (t0 === TOPICS.transfer && l.topics.length === 3 && w.length === 1) out.push({ kind: 'transfer', standard: 'erc20', token: l.address, from: topicAddress(t1), to: topicAddress(t2), amount: w[0] });
+    else if (t0 === TOPICS.transfer && l.topics.length === 4) out.push({ kind: 'transfer', standard: 'nft', token: l.address, from: topicAddress(t1), to: topicAddress(t2), tokenId: BigInt(t3), amount: 1n });
+    else if (t0 === TOPICS.approval && l.topics.length === 3 && w.length === 1) out.push({ kind: 'approval', standard: 'erc20', token: l.address, owner: topicAddress(t1), spender: topicAddress(t2), amount: w[0] });
+    else if (t0 === TOPICS.approval && l.topics.length === 4) out.push({ kind: 'approval', standard: 'nft', token: l.address, owner: topicAddress(t1), spender: topicAddress(t2), tokenId: BigInt(t3) });
+    else if (t0 === TOPICS.approvalForAll && l.topics.length === 3 && w.length === 1) out.push({ kind: 'approvalForAll', token: l.address, owner: topicAddress(t1), operator: topicAddress(t2), approved: w[0] !== 0n });
+    else if (t0 === TOPICS.transferSingle && l.topics.length === 4 && w.length === 2) out.push({ kind: 'transfer', standard: 'erc1155', token: l.address, operator: topicAddress(t1), from: topicAddress(t2), to: topicAddress(t3), tokenId: w[0], amount: w[1] });
+    else if (t0 === TOPICS.transferBatch && l.topics.length === 4) out.push({ kind: 'transfer', standard: 'erc1155-batch', token: l.address, operator: topicAddress(t1), from: topicAddress(t2), to: topicAddress(t3), amount: null });
+    else if (t0 === TOPICS.deposit && l.topics.length === 2 && w.length === 1) out.push({ kind: 'wrap', token: l.address, owner: topicAddress(t1), amount: w[0] });
+    else if (t0 === TOPICS.withdrawal && l.topics.length === 2 && w.length === 1) out.push({ kind: 'unwrap', token: l.address, owner: topicAddress(t1), amount: w[0] });
+    else if (t0 === TOPICS.permit2Approval && lower(l.address) === PERMIT2 && l.topics.length === 4 && w.length === 2) out.push({ kind: 'approval', standard: 'permit2', token: topicAddress(t2), owner: topicAddress(t1), spender: topicAddress(t3), amount: w[0], expiration: Number(w[1] > 2n ** 48n ? 0n : w[1]) });
+    else if (t0 === TOPICS.permit2Lockdown && lower(l.address) === PERMIT2 && l.topics.length === 4) out.push({ kind: 'approval', standard: 'permit2', token: topicAddress(t2), owner: topicAddress(t1), spender: topicAddress(t3), amount: 0n, expiration: 0 });
+  }
+  return out.filter(e => (e.token || e.kind === 'wrap' || e.kind === 'unwrap'));
+}
+
+// ---- Naming addresses and tokens ----
+function namer({ own = null, saved = [] } = {}) {
+  const known = knownAddresses({ own, saved });
+  const mine = new Set([lower(own), ...(Array.isArray(saved) ? saved : []).map(s => lower(s?.address || s?.key))].filter(Boolean));
+  const trusted = [...known.keys()];
+  const name = a => {
+    const k = lower(a);
+    if (!k) return 'an unreadable address';
+    if (k === ZERO) return 'nobody (the zero address)';
+    const hit = known.get(k);
+    return hit ? (hit.kind === 'own' ? `your wallet (${shortAddr(k)})` : `${shortAddr(k)} — ${hit.label}`) : shortAddr(k);
+  };
+  const isKnown = a => { const k = lower(a); return !!k && (k === ZERO || known.has(k)); };
+  const lookalikeOf = a => { const k = lower(a); if (!k || known.has(k)) return null; const hit = trusted.find(t => isLookalike(k, t)); return hit ? name(hit) : null; };
+  return { name, isKnown, mine: a => mine.has(lower(a)), lookalikeOf, ownAddress: lower(own) };
+}
+
+export function tokenLabel(address, tokens = {}, network = {}) {
+  const k = lower(address);
+  const t = (k && (tokens[k] || pinnedToken(k, network))) || null;
+  if (t?.official) return network.testnet ? `test ${t.symbol}` : t.symbol;
+  const sym = t?.symbol ? String(t.symbol).replace(/\s+/g, ' ').slice(0, 24) : '';
+  return sym ? `“${sym}” (token ${shortAddr(k)})` : `the token at ${shortAddr(k)}`;
+}
+function amountOf(e, tokens, network) {
+  if (e.standard === 'nft') return `NFT #${shortId(e.tokenId)} of ${tokenLabel(e.token, tokens, network)}`;
+  if (e.standard === 'erc1155') return `${e.amount.toLocaleString('en-US')} × item #${shortId(e.tokenId)} of the collection ${shortAddr(e.token)}`;
+  if (e.standard === 'erc1155-batch') return `several items of the collection ${shortAddr(e.token)}`;
+  const t = tokens[lower(e.token)] || pinnedToken(e.token, network);
+  const label = tokenLabel(e.token, tokens, network);
+  if (typeof t?.decimals === 'number') return `${unitsText(e.amount, t.decimals)} ${label}`;
+  return `${e.amount.toLocaleString('en-US')} units of ${label} (its decimals did not answer)`;
+}
+const shortId = id => { const s = id.toString(); return s.length > 12 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s; };
+const allowanceText = (e, tokens, network) => (e.amount >= UNLIMITED_FROM ? `any amount of ${tokenLabel(e.token, tokens, network)} (no limit)` : e.amount === 0n ? null : amountOf(e, tokens, network));
+const ethText = (wei, testnet) => `${unitsText(wei, 18) || '0'} ${testnet ? 'test ETH' : 'ETH'}`;
+
+// ---- The explanation ----
+// facts from readTransaction; network from networks.js; ctx: { own: connected address, saved: [{ address, label }],
+// acks: optional { 'chainId:wallet:contract': day } from wallet-health.js for upgrades the owner set up themselves }.
+// Returns { level, verdict, what, you: [{ dir: 'out' | 'in' | 'fee', text }], events: [{ level, text }],
+//           facts: [[label, value]], advice: [text], actions: [ 'emergency' | 'permissions' | 'token' | 'track' ],
+//           token: first unfamiliar token address (for Token check), explorer }.
+export function explainTransaction(facts, network = {}, ctx = {}) {
+  if (!facts) return null;
+  const where = network.name || 'this network', testnet = !!network.testnet;
+  const explorer = network.explorer ? `${network.explorer}/tx/${facts.hash}` : '';
+  const n = namer(ctx);
+  const own = n.ownAddress;
+  const out = (level, verdict, what, extra = {}) => ({ level, verdict, what, you: [], events: [], facts: [], advice: [], actions: [], token: null, explorer, ...extra });
+
+  if (!facts.found) {
+    return out('caution', `Not found on ${where}`, `No transaction with this ID is known to ${where} through your wallet’s connection.`, {
+      facts: [['Network', where], ['Transaction', `${facts.hash.slice(0, 10)}…${facts.hash.slice(-6)}`]],
+      advice: ['Check that your wallet is on the network where the transaction was sent: the same ID means nothing on another network.', 'If it was sent moments ago, wait a minute and check again. If it never appears, it was not broadcast or was replaced (Track can find replacements of transactions sent from this page).'],
+    });
+  }
+
+  const tokens = facts.tokens || {};
+  const events = decodeEvents(facts.logs || []);
+  const sentByYou = !!own && facts.from === own;
+  const lines = [], you = [], advice = [], actions = new Set();
+  let danger = 0, caution = 0, safe = 0, firstUnknownToken = null;
+  const flag = (level, text) => { if (lines.length < MAX_LINES) lines.push({ level, text }); if (level === 'danger') danger++; else if (level === 'caution') caution++; else if (level === 'safe') safe++; };
+  const noteToken = a => {
+    const k = lower(a); if (!k || pinnedToken(k, network) || firstUnknownToken) return;
+    firstUnknownToken = k;
+  };
+
+  // The transaction itself.
+  const pending = facts.status === 'pending', failed = facts.status === 'failed';
+  const factsRows = [['Network', where], ['Status', pending ? 'Waiting to be included' : failed ? 'Failed: nothing it tried to do happened, but the fee was paid' : `Confirmed in block ${facts.block?.toLocaleString('en-US') ?? '?'}`], ['Sent by', n.name(facts.from)]];
+  if (facts.to) factsRows.push(['Sent to', n.name(facts.to)]);
+  else if (facts.created) factsRows.push(['Created contract', shortAddr(facts.created)]);
+  if (facts.value > 0n) factsRows.push(['ETH sent with it', ethText(facts.value, testnet)]);
+  if (facts.fee !== null && facts.fee !== undefined) factsRows.push(['Network fee paid', `${ethText(facts.fee, testnet)} (paid by the sender)`]);
+  if (facts.nonce !== null && facts.nonce !== undefined) factsRows.push(['Sender’s transaction number', String(facts.nonce)]);
+  if (facts.type === 4) factsRows.push(['Kind', 'Smart-account upgrade (EIP-7702)']);
+
+  // Your wallet's side.
+  if (sentByYou) {
+    if (facts.value > 0n && !failed) you.push({ dir: 'out', text: `${ethText(facts.value, testnet)} to ${n.name(facts.to)}` });
+    if (facts.fee) you.push({ dir: 'fee', text: `${ethText(facts.fee, testnet)} network fee` });
+  } else if (own && facts.to === own && facts.value > 0n && !failed) you.push({ dir: 'in', text: `${ethText(facts.value, testnet)} from ${n.name(facts.from)}` });
+
+  if (pending) flag('info', 'This transaction is still waiting to be included, so it has not changed anything yet. Check again once it confirms; Track can speed up or cancel one sent from this page.');
+  if (failed) {
+    flag('caution', `It failed on-chain: no tokens moved and no permission changed, but ${sentByYou ? 'you' : 'the sender'} still paid the network fee.`);
+    advice.push('A failed transaction is usually harmless. Common reasons: the price moved past the slippage limit, not enough balance, or the permission (approval) was missing.');
+  }
+
+  // EIP-7702 upgrades.
+  for (const a of facts.authorizations || []) {
+    const removing = a.address === ZERO;
+    const whose = a.authority ? (a.authority === own ? 'your wallet' : n.name(a.authority)) : 'a wallet (signature unreadable)';
+    const acked = a.authority && ctx.acks && ctx.acks[`${facts.chainId}:${a.authority}:${a.address}`];
+    if (failed) continue;
+    if (removing) flag(a.authority === own ? 'safe' : 'info', `${whose[0].toUpperCase()}${whose.slice(1)} removed its smart-account upgrade: it is a plain wallet again.`);
+    else if (a.authority === own && !acked) { flag('danger', `Your wallet was upgraded to run the code at ${n.name(a.address)} (EIP-7702 smart account). If you did not switch this on yourself in your wallet app, that contract now controls everything in this wallet.`); actions.add('emergency'); actions.add('health'); }
+    else if (a.authority === own) flag('info', `Your wallet runs the smart-account code at ${n.name(a.address)}; you confirmed in Wallet health that you set this up yourself.`);
+    else if (a.authority && n.mine(a.authority)) { flag('danger', `Your saved wallet ${n.name(a.authority)} was upgraded to run the code at ${n.name(a.address)} (EIP-7702). If you did not do this, treat that wallet as taken over.`); actions.add('emergency'); }
+    else flag('info', `${whose[0].toUpperCase()}${whose.slice(1)} was upgraded to run the code at ${n.name(a.address)} (EIP-7702 smart account).`);
+  }
+
+  if (!failed) {
+    // Moves of tokens, from your side first.
+    let movedOutByOthers = false, dustFromLookalike = false, poisoned = null, scamIn = false, unknownIn = 0;
+    for (const e of events) {
+      if (e.kind === 'transfer') {
+        const what = amountOf(e, tokens, network);
+        const fromMe = !!own && e.from === own, toMe = !!own && e.to === own;
+        if (fromMe && !toMe && e.standard === 'erc20' && e.amount === 0n && !sentByYou) {
+          // A zero "transfer" out of your wallet that someone else's transaction recorded: nothing moved, but your
+          // history now shows a send to their look-alike address.
+          poisoned = poisoned || (n.lookalikeOf(e.to) ? `${shortAddr(e.to)}, which looks like ${n.lookalikeOf(e.to)}` : shortAddr(e.to));
+        } else if (fromMe && !toMe) {
+          you.push({ dir: 'out', text: `${what} to ${n.name(e.to)}` });
+          if (!sentByYou && !n.mine(e.to)) movedOutByOthers = true;
+          const look = n.lookalikeOf(e.to);
+          if (look) { flag('danger', `${what} went to ${shortAddr(e.to)}, which looks like ${look} but is a different address (address poisoning).`); actions.add('emergency'); }
+          if (e.standard !== 'erc20' || !pinnedToken(e.token, network)) noteToken(e.token);
+        } else if (toMe && !fromMe) {
+          you.push({ dir: 'in', text: `${what} from ${n.name(e.from)}` });
+          const t = tokens[lower(e.token)];
+          if (e.standard === 'erc20' && !pinnedToken(e.token, network)) {
+            unknownIn++; noteToken(e.token);
+            if (t?.symbol && (advertises(t.symbol) || oddCharacters(t.symbol).lookalike)) { scamIn = true; flag('danger', `You received ${tokenLabel(e.token, tokens, network)}: its name advertises a website or hides look-alike letters. That is how airdrop scams start. Do not visit any website in its name and do not approve or swap it.`); }
+            else if (t?.symbol && claimedTicker(t.symbol, '')) flag('caution', `You received a token named ${tokenLabel(e.token, tokens, network)}, but it is not the official contract FYNX uses on ${where}. Copies of famous tokens are a common scam: check it in Token check.`);
+          }
+          if (e.standard === 'erc20' && !sentByYou) {
+            const dec = (t || pinnedToken(e.token, network))?.decimals;
+            const dust = e.amount === 0n || (typeof dec === 'number' && e.amount <= DUST_WHOLE * 10n ** BigInt(dec) / 1000n);
+            const look = n.lookalikeOf(e.from);
+            if (dust && look) dustFromLookalike = look;
+          }
+        } else if (e.from && e.to) {
+          // A move between two other addresses (a swap pool, a router), only listed when it is short.
+          if (events.length <= 12) flag('info', `${what} moved from ${n.name(e.from)} to ${n.name(e.to)}.`);
+        }
+      } else if (e.kind === 'approval' && e.standard !== 'nft') {
+        const mine = !!own && e.owner === own;
+        const allow = allowanceText(e, tokens, network);
+        const label = e.standard === 'permit2' ? 'through Permit2' : '';
+        if (allow === null) { flag(mine ? 'safe' : 'info', `${mine ? 'Your wallet' : n.name(e.owner)} removed the permission for ${n.name(e.spender)} to spend ${tokenLabel(e.token, tokens, network)}${label ? ` ${label}` : ''}.`); continue; }
+        if (!mine) { if (events.length <= 12) flag('info', `${n.name(e.owner)} let ${n.name(e.spender)} spend ${allow}${label ? ` ${label}` : ''}.`); continue; }
+        // Approvals inside a swap through the FYNX router or the Universal Router are routine; a spender you do not
+        // know is the drainer pattern, worst when unlimited.
+        const unlimited = e.amount >= UNLIMITED_FROM;
+        const expiry = e.standard === 'permit2' && e.expiration ? ` until ${new Date(e.expiration * 1000).toISOString().slice(0, 10)}` : '';
+        if (!sentByYou) {
+          // Set by a transaction someone else sent: a permission your wallet signed as a message (permit), or what is
+          // left of an earlier permission after it was used.
+          const by = 'set by a transaction someone else sent: either a permission you signed as a message, or what is left of an earlier one';
+          if (n.isKnown(e.spender)) flag('info', `${n.name(e.spender)} can spend ${allow} from your wallet${label ? ` ${label}` : ''}${expiry} (${by}).`);
+          else { flag(unlimited ? 'danger' : 'caution', `${n.name(e.spender)} can spend ${allow} from your wallet${label ? ` ${label}` : ''}${expiry} (${by}). FYNX does not know this address.`); actions.add('permissions'); if (unlimited) actions.add('emergency'); }
+        } else if (n.isKnown(e.spender)) flag(unlimited ? 'caution' : 'info', `Your wallet let ${n.name(e.spender)} spend ${allow}${label ? ` ${label}` : ''}${expiry}.${unlimited ? ' An unlimited permission stays until you remove it.' : ''}`);
+        else { flag(unlimited ? 'danger' : 'caution', `Your wallet let ${n.name(e.spender)} spend ${allow}${label ? ` ${label}` : ''}${expiry}. FYNX does not know this address.${unlimited ? ' With no limit it can take every one of these tokens at any time, without asking again.' : ''}`); actions.add('permissions'); if (unlimited) actions.add('emergency'); }
+        noteToken(e.token);
+      } else if (e.kind === 'approval' && e.standard === 'nft') {
+        if (own && e.owner === own && e.spender && e.spender !== ZERO) { flag(n.isKnown(e.spender) ? 'info' : 'caution', `Your wallet let ${n.name(e.spender)} move NFT #${shortId(e.tokenId)} of ${shortAddr(e.token)}.`); }
+      } else if (e.kind === 'approvalForAll') {
+        if (!own || e.owner !== own) { if (events.length <= 12) flag('info', `${n.name(e.owner)} ${e.approved ? 'gave' : 'removed'} ${n.name(e.operator)} control of every item in the collection ${shortAddr(e.token)}.`); continue; }
+        if (!e.approved) flag('safe', `Your wallet removed ${n.name(e.operator)}’s control of the collection ${shortAddr(e.token)}.`);
+        else { flag(n.isKnown(e.operator) ? 'caution' : 'danger', `Your wallet gave ${n.name(e.operator)} control of EVERY item in the collection ${shortAddr(e.token)} (“approve all”), now and in the future.${n.isKnown(e.operator) ? '' : ' This is the most common NFT drainer request.'}`); actions.add('emergency'); }
+      } else if (e.kind === 'wrap' && own && e.owner === own) you.push({ dir: 'in', text: `${amountOf({ ...e, standard: 'erc20' }, tokens, network)} (wrapped from ETH)` });
+      else if (e.kind === 'unwrap' && own && e.owner === own) you.push({ dir: 'out', text: `${amountOf({ ...e, standard: 'erc20' }, tokens, network)} (unwrapped to ETH)` });
+    }
+    if (movedOutByOthers) {
+      flag('danger', 'Tokens left your wallet in a transaction someone else sent. That only works with a permission (approval) your wallet gave earlier: if you did not arrange this, a drainer is using it.');
+      actions.add('emergency'); actions.add('permissions');
+    }
+    if (dustFromLookalike) {
+      flag('danger', `A tiny or zero “transfer” arrived from an address that looks like ${dustFromLookalike}. This is address poisoning: it puts a look-alike in your history so you copy it next time. Never copy addresses from your history; use your saved wallets.`);
+    }
+    if (poisoned) {
+      flag('danger', `Someone else’s transaction recorded a zero “transfer” from your wallet to ${poisoned}. Nothing left your wallet, but your history now shows that address as if you had sent to it (address poisoning). Never copy addresses from your history; use your saved wallets.`);
+    }
+    if (unknownIn && !scamIn) flag('caution', `You received ${plural(unknownIn, 'token')} FYNX does not know. Unasked-for tokens are often bait: check ${unknownIn === 1 ? 'it' : 'them'} in Token check before doing anything with ${unknownIn === 1 ? 'it' : 'them'}.`);
+    if (facts.logsCut) flag('caution', `This transaction has more than ${MAX_LOGS} events; only the first ${MAX_LOGS} were read. Open it on the block explorer for the rest.`);
+  }
+
+  if (!own) advice.push('Connect your wallet to see what this transaction did to it; without it the check lists what moved between addresses.');
+  if (own && !sentByYou && !you.length && !lines.some(l => /your wallet/i.test(l.text))) advice.push('This transaction did not touch your connected wallet. If it was a customer’s, the lines above say what moved between their addresses.');
+  if (!failed && !pending) advice.push('ETH that a contract passes on inside a transaction (for example a swap paying out ETH) does not appear in the receipt; the block explorer’s “internal transactions” tab shows it.');
+  if (actions.has('emergency')) advice.unshift('Open your emergency plan now: move what is left to a wallet that never signed anything for this site, then remove the permissions (Spending permissions). Never share a recovery phrase with anyone offering to help.');
+  else if (actions.has('permissions')) advice.unshift('Open Spending permissions to see what is still allowed and remove anything you do not use.');
+  if (firstUnknownToken) actions.add('token');
+  if (pending) actions.add('track');
+
+  const level = danger ? 'danger' : failed || caution ? 'caution' : pending ? 'info' : safe || you.length ? 'safe' : 'info';
+  const verdict = danger ? `${plural(danger, 'thing')} ${danger === 1 ? 'needs' : 'need'} you now`
+    : failed ? 'Failed: only the fee was spent'
+      : pending ? 'Waiting: nothing changed yet'
+        : caution ? `${plural(caution, 'thing')} worth a look`
+          : you.length ? 'Nothing unusual for your wallet' : 'Nothing alarming found';
+  const what = summaryLine({ facts, own, sentByYou, you, events, failed, pending, where, n });
+  return { level, verdict, what, you, events: lines, facts: factsRows, advice, actions: [...actions], token: firstUnknownToken, explorer };
+}
+
+function summaryLine({ facts, own, sentByYou, you, events, failed, pending, where, n }) {
+  const outs = you.filter(m => m.dir === 'out').length, ins = you.filter(m => m.dir === 'in').length;
+  const who = sentByYou ? 'You sent this transaction' : `${n.name(facts.from)[0].toUpperCase()}${n.name(facts.from).slice(1)} sent this transaction`;
+  if (pending) return `${who} on ${where}. It is not confirmed yet.`;
+  if (failed) return `${who} on ${where}. It failed, so only the network fee was spent.`;
+  if (!own) return `${who} on ${where}. It produced ${plural(events.length, 'readable event')}.`;
+  const parts = [];
+  if (outs) parts.push(`${plural(outs, 'thing')} left your wallet`);
+  if (ins) parts.push(`${plural(ins, 'thing')} arrived`);
+  return `${who} on ${where}. ${parts.length ? `${parts.join(' and ')}.` : 'No tokens moved in or out of your wallet.'}`;
+}
+
+// Plain text for "Copy result": short addresses and fixed words only.
+export function txText(result, facts, network = {}) {
+  if (!result || !facts) return '';
+  const when = new Date(facts.checkedAt).toISOString().slice(0, 16).replace('T', ' ');
+  const mark = { danger: '✗', caution: '!', info: 'i', safe: '✓' };
+  const dir = { out: 'Out:', in: 'In:', fee: 'Fee:' };
+  return [
+    `FYNX transaction check · ${network.name || 'network'} · ${facts.hash.slice(0, 10)}…${facts.hash.slice(-6)} · ${when} UTC`,
+    `Result: ${LEVELS[result.level]}. ${result.verdict}.`,
+    result.what,
+    ...(result.you.length ? ['Your wallet:', ...result.you.map(m => `  ${dir[m.dir]} ${m.text}`)] : []),
+    ...result.events.map(f => `${mark[f.level] || '-'} ${f.text}`),
+    ...result.advice.map(a => `- ${a}`),
+    result.explorer ? `Explorer: ${result.explorer}` : '',
+    'Read-only check from the owner workspace. Nothing was signed or sent.',
+  ].filter(Boolean).join('\n');
+}
+
+// A made-up example of what a drained wallet's transaction looks like (labelled "Example" on the page; never read from
+// the network): someone else's transaction takes the owner's USDC with an unlimited approval given earlier.
+export function exampleTransaction(network = {}, own = null, now = Date.now()) {
+  const me = lower(own) || '0x5a3c0000000000000000000000000000000fb7e9';
+  const thief = '0x9e1d00000000000000000000000000000000c0de';
+  const usdc = lower(network.usdc) || '0x036cbd53842c5426634e7929541ec2318f3dcf7e';
+  const pad = a => `0x${'0'.repeat(24)}${a.slice(2)}`;
+  const amount = `0x${(25_000_000n).toString(16).padStart(64, '0')}`;
+  const unlimited = `0x${'f'.repeat(64)}`;
+  return {
+    hash: `0x${'ab'.repeat(32)}`, chainId: Number(network.id) || 84532, checkedAt: now, found: true, example: true,
+    from: thief, to: thief, value: 0n, nonce: 12, type: 2, selector: '0x23b872dd', authorizations: [],
+    status: 'success', block: 1234567, fee: 21000n * 1000000n, logsCut: false,
+    logs: [
+      { address: usdc, topics: [TOPICS.transfer, pad(me), pad(thief)], data: amount },
+      { address: usdc, topics: [TOPICS.approval, pad(me), pad(thief)], data: unlimited },
+    ],
+    tokens: { [usdc]: { symbol: 'USDC', decimals: 6, official: true } },
+  };
+}

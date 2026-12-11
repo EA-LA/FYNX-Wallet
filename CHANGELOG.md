@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-11 09:45 UTC — [autopilot] Owner workspace: "What did this transaction do?"
+- New card in Crypto tools, right after Token check: **What did this transaction do?** Paste a transaction ID (or its Basescan / Etherscan link) and press **Check transaction**. Track only tells you if a transaction confirmed; this tells you what it changed.
+- You see, in plain words, **what left and what arrived in your wallet** (ETH, USDC, other tokens and NFTs), the fee paid, and **every spending permission** it gave or removed — including "unlimited" permissions and "approve all your NFTs".
+- It raises the alarm on the marks drainers and scammers leave: **tokens taken out by a transaction someone else sent**, an unlimited permission to an address FYNX does not know, your wallet being **upgraded to a "smart account"** you did not set up, **fake zero "transfers" from look-alike addresses** (address poisoning), and airdropped tokens that advertise a website.
+- When something is wrong it points you straight to the **emergency plan**, **Spending permissions**, **Wallet health** or **Token check**. **See an example drain** shows what a bad one looks like without connecting anything; **Copy result** gives a short summary for a note or a support reply. Nothing is signed, sent or saved.
+- For pilot support: an optional box lets you look at a **customer's wallet** instead of your own. The support playbook situations "Money left the wallet" and "Signed or approved something" now have a button that opens this check with the transaction ID and wallet from the customer's message filled in, and the emergency plan's "You approved or signed something you did not expect" links to it.
+- Fixed: in the pilot support playbook, the "Open Signature check" and "Open Token check" buttons did nothing. They now open their cards.
+- See it: https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Transaction check
+
 ## 2026-12-05 10:19 UTC — [autopilot] Owner workspace: "Is this token real?" check
 - New card in Crypto tools, right after Signature check: **Is this token real?** Paste a token's contract address (or its Basescan / Etherscan link), press **Check token**, and FYNX asks the token for its name, symbol, decimals and supply through your connected wallet.
 - It tells you straight away if it is the **real USDC or Wrapped ETH** on that network, or a **copy**: a token calling itself USDC, WETH or ETH that is not the official one (it shows the real address), names hiding **look-alike letters** from other alphabets or invisible characters, and names that **advertise a website or "claim your reward"** (the classic airdrop scam).

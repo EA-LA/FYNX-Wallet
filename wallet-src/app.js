@@ -46,6 +46,7 @@ import { readSwapResult, swapRows, swapStep, swapEvidence, swapEvidenceNote, loo
 import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMarkdown, addReading as addFeeReading, feeTrend, trendText as feeTrendText, readingAge as feeAge, gweiText, ethText as feeEth, GAS_KEY, cleanMeasured, addMeasured, measuredSummary, pilotKeep, usdFor as feeUsd, usdText as feeUsdText } from './fee-check.js';
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
 import { parseTokenInput, readToken, tokenVerdict, tokenText, exampleFacts, LEVELS as TC_LEVELS } from './token-check.js';
+import { parseTxInput, readTransaction, explainTransaction, txText, exampleTransaction, LEVELS as XC_LEVELS } from './tx-explain.js';
 import { explainRequest, explainMarkdown, checkSignature, proofMessage, cleanDecimals, universalExample } from './sign-check.js';
 import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
@@ -228,6 +229,7 @@ function clearWallet() {
   pendingHash = null; setText('#transaction-status', ''); show('#transaction-link', false); show('#check-receipt', false);
   show('#signing-review', false); show('#transfer-review', false);
   try { clearTokenCheck(false); } catch { /* runs again once the page has loaded */ }
+  try { clearTxCheck(false); } catch { /* runs again once the page has loaded */ }
   setText('#signing-message', ''); $('#transfer-details').replaceChildren();
   setText('#wallet-address', 'No wallet connected'); setText('#receive-address', 'Connect and verify your wallet first.');
   setText('#wallet-balance', '— test ETH'); lastBalances = { eth: null, usdc: null }; ownBlock = null; renderOwnBlock();
@@ -244,7 +246,7 @@ function clearPrivateWorkspace() {
   $('#waitlist-rows').replaceChildren(); $('#passkey-list').replaceChildren(); clearWaitlistInsights(); clearSecurity();
   for (const d of DECISIONS) discardDrafts.add(decisionKey(d)); renderDecisions(); clearReportImport();
   ethPrice = null; feeHistory = []; baseFeeReading = null;
-  clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind(); clearSignCheck(); clearTokenCheck(true);
+  clearServices(); clearPortfolio(); clearMainnet(); clearSupportFinder(); clearFind(); clearSignCheck(); clearTokenCheck(true); clearTxCheck(true);
   $('#connection-results').replaceChildren(); setText('#connection-status', '');
   $('#waitlist-search').reset(); $('#send-form').reset(); $('#password').value = '';
   setText('#waitlist-count', 'Load registrations to see the latest entries.'); show('#more-waitlist', false);
@@ -256,6 +258,7 @@ function updateWalletControls() {
   try { renderRecipientCheck(); } catch { /* runs again once the page has finished loading */ }
   try { renderWalletHealth(); } catch { /* runs again once the page has finished loading */ }
   try { renderTokenConnect(); } catch { /* runs again once the page has finished loading */ }
+  try { renderTxConnect(); } catch { /* runs again once the page has finished loading */ }
   const connected = !!connection?.address && !!session;
   $('#verify-wallet').disabled = busy || !connected;
   for (const id of ['#refresh-balance', '#copy-address', '#review-transfer', '#copy-request', '#watch-payment']) $(id).disabled = busy || !verifiedAddress || connection?.address !== verifiedAddress;
@@ -622,6 +625,7 @@ function emergencyAction(action) {
   if (action === 'access') { openAccessService('google'); return; }
   if (action === 'mainnet') { selectTab('wallet'); scrollToCard('#mainnet-card'); return; }
   if (action === 'spend') { selectTab('wallet'); scrollToCard('#permissions-card'); return; }
+  if (action === 'txcheck') { selectTab('wallet'); scrollToCard('#txcheck-card'); $('#xc-input')?.focus({ preventScroll: true }); return; }
   if (action === 'drill') { selectTab('launch'); scrollToCard('#launch-drill'); return; }
   if (action === 'restore') { selectTab('launch'); openGate('wallet-recovery'); return; }
   if (action === 'revoke') { selectTab('launch'); openGate('swaps'); }
@@ -635,7 +639,7 @@ function openEmergencyPlan(scenario = '') {
   const focus = scenario ? target?.querySelector('summary') : document.getElementById('ep-download');
   focus?.focus({ preventScroll: true });
 }
-const EMERGENCY_GO = { passkeys: 'Go to Passkeys ↓', access: 'Open the access review ↑', mainnet: 'Open Real-money sending ↗', spend: 'Open “Who can spend your USDC?” ↗', drill: 'Open the incident practice run ↗', restore: 'Open that launch test ↗', revoke: 'Open that launch test ↗' };
+const EMERGENCY_GO = { passkeys: 'Go to Passkeys ↓', access: 'Open the access review ↑', mainnet: 'Open Real-money sending ↗', spend: 'Open “Who can spend your USDC?” ↗', txcheck: 'Open the transaction check ↗', drill: 'Open the incident practice run ↗', restore: 'Open that launch test ↗', revoke: 'Open that launch test ↗' };
 const EMERGENCY_FIX = { passkeys: 'Go to Add a passkey ↓', access: 'Open the access review ↑', drill: 'Start a practice run ↗', restore: 'Open the restore test ↗', revoke: 'Open the revoke test ↗' };
 function renderEmergencyPlan() {
   scheduleGuide();
@@ -1972,6 +1976,95 @@ $('#tc-copy').addEventListener('click', async () => {
   if (!tcState?.result) return;
   try { await navigator.clipboard.writeText(tokenText(tcState.result, tcState.facts, tcState.network)); setText('#tc-status', 'Result copied (short addresses only). Paste it into a note or a support reply.'); }
   catch { setText('#tc-status', 'Copying was blocked by the browser. Select the text above instead.'); }
+});
+// Transaction check (wallet-src/tx-explain.js): "What did this transaction do?" Read-only reads of one transaction and
+// its receipt through the connected wallet: what left and arrived in the wallet, permissions given or removed,
+// smart-account upgrades and scam marks. Nothing is saved; cleared on sign-out.
+let xcState = null;
+function clearTxCheck(all) {
+  if (!document.getElementById('xc-input')) return;
+  xcState = null; show('#xc-result', false); setText('#xc-status', '');
+  if (all) { $('#xc-input').value = ''; $('#xc-wallet').value = ''; $('#xc-input').removeAttribute('aria-invalid'); $('#xc-wallet').removeAttribute('aria-invalid'); }
+  renderTxConnect();
+}
+function renderTxConnect() {
+  const connected = !!connection?.address && !!session;
+  show('#xc-connect', !connected);
+  $('#xc-check').disabled = busy || !connected;
+}
+function txKnown(wallet = null) {
+  return { own: wallet || connection?.address || null, saved: Object.entries(walletNames || {}).map(([address, v]) => ({ address, label: v?.label || '' })), acks: upgradeAcks };
+}
+function renderTxCheck() {
+  const result = xcState?.result, example = !!xcState?.facts?.example;
+  if (!result) { show('#xc-result', false); return; }
+  const box = $('#xc-result');
+  box.className = `sc-result is-${result.level}`;
+  $('#xc-verdict').replaceChildren(el('span', 'tc-level', example ? 'Example' : XC_LEVELS[result.level]), document.createTextNode(result.verdict));
+  setText('#xc-what', result.what);
+  const words = { out: 'Out', in: 'In', fee: 'Fee' };
+  $('#xc-you').replaceChildren(...result.you.map(m => { const li = el('li', ''); li.append(el('span', `xc-dir is-${m.dir}`, words[m.dir]), el('span', '', m.text)); return li; }));
+  show('#xc-you-box', result.you.length > 0);
+  $('#xc-flags').replaceChildren(...result.events.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
+  show('#xc-flags', result.events.length > 0);
+  $('#xc-facts').replaceChildren(...result.facts.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  $('#xc-advice').replaceChildren(...result.advice.map(a => el('li', '', a)));
+  show('#xc-emergency', result.actions.includes('emergency'));
+  show('#xc-permissions', result.actions.includes('permissions'));
+  show('#xc-health', result.actions.includes('health') && !example);
+  show('#xc-token', !!result.token && !example);
+  const link = $('#xc-explorer');
+  if (result.explorer && !example) { link.href = result.explorer; show('#xc-explorer', true); } else { link.removeAttribute('href'); show('#xc-explorer', false); }
+  show('#xc-copy', !example);
+  show('#xc-result', true); box.focus();
+}
+async function checkTx(button, raw) {
+  const input = $('#xc-input');
+  const parsed = parseTxInput(raw), walletBox = $('#xc-wallet');
+  input.removeAttribute('aria-invalid'); walletBox.removeAttribute('aria-invalid');
+  const walletRaw = walletBox.value.trim();
+  const wallet = walletRaw ? (walletRaw.match(/^0x[0-9a-fA-F]{40}$/) ? walletRaw.toLowerCase() : null) : '';
+  if (wallet === null) { walletBox.setAttribute('aria-invalid', 'true'); setText('#xc-status', 'The wallet to look at must be an address: 0x followed by 40 letters and numbers. Leave it empty to use your connected wallet.'); walletBox.focus(); return; }
+  if (parsed.empty) { setText('#xc-status', 'Paste a transaction ID first.'); input.focus(); return; }
+  if (parsed.secret) { input.value = ''; xcState = null; show('#xc-result', false); setText('#xc-status', 'That looked like a recovery phrase or private key, so it was cleared. Nothing was saved or sent. Never share those with anyone.'); return; }
+  if (parsed.error) { input.setAttribute('aria-invalid', 'true'); setText('#xc-status', parsed.error); input.focus(); return; }
+  await run(button, async checkSession => {
+    const current = connection;
+    if (!current?.address) throw new Error('Connect your wallet in Step 1 first: the check reads the transaction through it.');
+    const epoch = await current.assertCurrent(), network = current.network;
+    setText('#xc-status', `Reading the transaction on ${network.name}…`);
+    const facts = await readTransaction(request => current.provider.request(request), parsed.hash, network);
+    checkSession(); await current.assertCurrent(epoch);
+    if (current !== connection) throw new Error('Wallet changed. Check again.');
+    xcState = { facts, network, result: explainTransaction(facts, network, txKnown(wallet)) };
+    xcState.wallet = wallet;
+    renderTxCheck();
+    setText('#xc-status', `${XC_LEVELS[xcState.result.level]}: ${xcState.result.verdict}.`);
+  }, '#xc-status');
+}
+$('#xc-check').addEventListener('click', event => checkTx(event.currentTarget, $('#xc-input').value));
+$('#xc-input').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); if (!$('#xc-check').disabled) checkTx($('#xc-check'), $('#xc-input').value); } });
+$('#xc-example').addEventListener('click', () => {
+  let network; try { network = connection?.network || networkFor(Number($('#network-choice').value) || 84532); } catch { network = networkFor(84532); }
+  const facts = exampleTransaction(network, connection?.address || null);
+  xcState = { facts, network, result: explainTransaction(facts, network, { own: facts.logs[0] ? `0x${facts.logs[0].topics[1].slice(26)}` : null }) };
+  renderTxCheck();
+  setText('#xc-status', 'Example only: a made-up transaction of the kind a drainer sends. Nothing was read from the network.');
+});
+$('#xc-clear').addEventListener('click', () => { clearTxCheck(true); $('#xc-input').focus(); });
+$('#xc-connect-btn').addEventListener('click', () => scrollToCard('#wallet-card'));
+$('#xc-emergency').addEventListener('click', () => openEmergencyPlan('phishing'));
+$('#xc-permissions').addEventListener('click', () => { selectTab('wallet'); scrollToCard('#permissions-card'); });
+$('#xc-health').addEventListener('click', () => { selectTab('security'); scrollToCard('#wallet-health'); });
+$('#xc-token').addEventListener('click', event => {
+  const token = xcState?.result?.token; if (!token) return;
+  $('#tc-input').value = token; scrollToCard('#tokencheck-card');
+  if (!$('#tc-check').disabled) checkToken(event.currentTarget, token);
+});
+$('#xc-copy').addEventListener('click', async () => {
+  if (!xcState?.result) return;
+  try { await navigator.clipboard.writeText(txText(xcState.result, xcState.facts, xcState.network)); setText('#xc-status', 'Result copied (short addresses only). Paste it into a note or a support reply.'); }
+  catch { setText('#xc-status', 'Copying was blocked by the browser. Select the text above instead.'); }
 });
 // Step 2 "Receive crypto": the QR code and link carry the verified address, the network and (optionally) an amount
 // (wallet-src/payment-request.js). "Watch for this payment" compares read-only balance readings; it never signs or sends.
@@ -4393,6 +4486,16 @@ function spbAction(action, found = {}) {
     input.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); input.focus({ preventScroll: true });
     return;
   }
+  if (action.kind === 'txcheck') {
+    selectTab('wallet'); scrollToCard('#txcheck-card');
+    if (found.hash) $('#xc-input').value = found.hash;
+    if (found.address) $('#xc-wallet').value = found.address;
+    $('#xc-input').focus({ preventScroll: true });
+    setText('#xc-status', found.hash || found.address ? 'Filled in from the customer message. Switch your wallet to the customer’s network, then press Check transaction.' : 'Paste the customer’s transaction ID and their wallet address, switch your wallet to their network, then press Check transaction.');
+    return;
+  }
+  if (action.kind === 'signcheck') { selectTab('wallet'); scrollToCard('#signcheck-card'); $('#sc-input')?.focus({ preventScroll: true }); return; }
+  if (action.kind === 'tokencheck') { selectTab('wallet'); scrollToCard('#tokencheck-card'); $('#tc-input')?.focus({ preventScroll: true }); return; }
   if (action.kind === 'reconcile') { selectTab('wallet'); scrollToCard('#portfolio-card'); return; }
   if (action.kind === 'mainnet') { selectTab('wallet'); scrollToCard('#mainnet-card'); return; }
   if (action.kind === 'privacy') { goTo('registrations', '#wl-requests'); const d = $('#pr-received'); if (d && !d.value) d.value = localToday(); d?.focus(); return; }

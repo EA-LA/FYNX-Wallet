@@ -20,7 +20,7 @@ test('every situation is complete and uses only decisions and links that exist',
   for (const s of SITUATIONS) {
     assert.ok(URGENCY[s.urgency], s.id); assert.ok(s.title && s.words.length && s.check.length, s.id);
     for (const a of s.actions) {
-      assert.ok(['doc', 'lookup', 'queue', 'reconcile', 'mainnet', 'privacy', 'signcheck', 'tokencheck'].includes(a.kind), `${s.id} ${a.kind}`);
+      assert.ok(['doc', 'lookup', 'queue', 'reconcile', 'mainnet', 'privacy', 'signcheck', 'tokencheck', 'txcheck'].includes(a.kind), `${s.id} ${a.kind}`);
       if (a.kind === 'doc') assert.ok(LINKS[a.link], `${s.id} ${a.link}`);
     }
   }
