@@ -60,9 +60,9 @@ export const UNIVERSAL_ROUTERS = Object.freeze({
 });
 // Universal Router conventions: recipient 0x…01 = whoever sends the transaction, 0x…02 = the router itself (held
 // for the next step); an amount of 2^255 = "everything the router holds at that point"; token 0x0 = ETH.
-const UR_SENDER = '0x0000000000000000000000000000000000000001';
-const UR_SELF = '0x0000000000000000000000000000000000000002';
-const UR_BALANCE = 1n << 255n;
+export const UR_SENDER = '0x0000000000000000000000000000000000000001';
+export const UR_SELF = '0x0000000000000000000000000000000000000002';
+export const UR_BALANCE = 1n << 255n;
 // Fees above this many basis points (1 bp = 0.01%) are called out as higher than usual.
 export const HIGH_FEE_BIPS = 100n;
 

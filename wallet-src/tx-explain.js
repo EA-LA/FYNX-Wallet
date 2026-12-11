@@ -14,7 +14,7 @@
 import { Interface, getAddress, id as topicOf, verifyAuthorization } from 'ethers';
 import { looksSecret } from './launch-tracker.js';
 import { decodeText, decodeUint, unitsText, advertises, oddCharacters, claimedTicker, SELECTORS } from './token-check.js';
-import { knownAddresses, explainRequest, UNLIMITED_FROM, PERMIT2, MAX_INPUT } from './sign-check.js';
+import { knownAddresses, explainRequest, readUniversal, decodeV3Path, UNLIMITED_FROM, PERMIT2, MAX_INPUT, UR_SENDER, UR_SELF, UR_BALANCE } from './sign-check.js';
 import { isLookalike } from './address-check.js';
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -150,6 +150,151 @@ export function requestOf(facts = {}, network = {}, ctx = {}) {
   const facts2 = r.facts.filter(([k]) => !/^(Must happen before|Network)$/.test(k)).slice(0, 12);
   const notes = r.flags.filter(f => f.level === 'danger' || f.level === 'caution').map(f => ({ level: f.level, text: f.text })).slice(0, 6);
   return { verdict: r.verdict, what: r.what, facts: facts2, notes };
+}
+
+// ---- "Did it happen as asked?" ----
+// For a confirmed transaction the wallet sent itself, the call is compared with what the receipt recorded. A genuine
+// token records every transfer and approval it makes; a genuine Uniswap router stops the whole swap rather than pay
+// less than the minimum. So an approve with no Approval record, tokens sent somewhere other than asked, or a swap that
+// paid out less than its minimum points to a fake or broken contract (or a token that takes a fee on every transfer).
+// Returns [{ level, text }] (empty when there is nothing FYNX can compare). Pure: reads only facts and decoded events.
+function decodeCall(input) {
+  try { return CALLS.parseTransaction({ data: input }); } catch { return null; }
+}
+const sum = list => list.reduce((t, e) => t + (e.amount ?? 0n), 0n);
+export function compareRequest(facts = {}, events = [], network = {}, ctx = {}) {
+  const own = lower(ctx.own);
+  if (!facts.found || facts.status !== 'success' || !facts.to || !own || facts.from !== own) return [];
+  if (typeof facts.input !== 'string' || facts.input.length < 10) return [];
+  const call = decodeCall(facts.input);
+  if (!call) return [];
+  const n = ctx.namer || namer(ctx);
+  const tokens = facts.tokens || {}, contract = facts.to, sig = call.signature, a = call.args;
+  const amt = (amount, token) => amountOf({ standard: 'erc20', amount, token }, tokens, network);
+  const out = [];
+  const add = (level, text, token = null) => out.push(token ? { level, text, token } : { level, text });
+  const unrecorded = what => add('caution', `The contract recorded no ${what}. A genuine token records every one, so this contract may be fake or broken: check it in Token check and look in Spending permissions for what is really allowed.`, contract);
+
+  if (sig === 'transfer(address,uint256)') {
+    const to = lower(a.to), asked = a.amount;
+    const fromMe = events.filter(e => e.kind === 'transfer' && e.standard === 'erc20' && e.token === contract && e.from === own && e.to !== own);
+    if (!fromMe.length) { unrecorded('transfer out of your wallet'); return out; }
+    const arrived = sum(fromMe.filter(e => e.to === to)), left = sum(fromMe);
+    const elsewhere = fromMe.filter(e => e.to !== to);
+    if (elsewhere.length && !n.mine(elsewhere[0].to)) add('danger', `Tokens went to ${n.name(elsewhere[0].to)} although you asked to send them to ${n.name(to)}. A token that redirects transfers is not safe to hold.`);
+    if (left > asked) add('danger', `More left your wallet than you asked: ${amt(left, contract)} instead of ${amt(asked, contract)}.`);
+    else if (arrived === asked) add('safe', `Happened as asked: ${amt(asked, contract)} went to ${n.name(to)}.`);
+    else if (arrived < asked) add('caution', `${amt(arrived, contract)} reached ${n.name(to)}, not the ${amt(asked, contract)} you asked to send. The token kept or redirected the difference (some tokens take a fee on every transfer).`, contract);
+    return out;
+  }
+  if (sig === 'approve(address,uint256)' || sig === 'increaseAllowance(address,uint256)' || sig === 'decreaseAllowance(address,uint256)') {
+    const spender = lower(a[0]), asked = a[1];
+    const mine = events.filter(e => e.kind === 'approval' && e.token === contract && e.owner === own && (e.standard === 'erc20' || e.standard === 'nft'));
+    if (!mine.length) { unrecorded('spending permission'); return out; }
+    const other = mine.find(e => e.spender !== spender);
+    if (other) { add('danger', `The permission went to ${n.name(other.spender)}, not to ${n.name(spender)} as you asked. Remove it in Spending permissions now.`); return out; }
+    const e = mine[mine.length - 1];
+    if (e.standard === 'nft') { add('safe', `Happened as asked: ${n.name(spender)} may move NFT #${shortId(e.tokenId)} of ${shortAddr(contract)}.`); return out; }
+    if (sig !== 'approve(address,uint256)') add('safe', `The permission for ${n.name(spender)} changed as asked; it now stands at ${e.amount === 0n ? 'nothing' : allowanceText(e, tokens, network)}.`);
+    else if (e.amount === asked) add('safe', asked === 0n ? `Happened as asked: ${n.name(spender)} can no longer spend ${tokenLabel(contract, tokens, network)}.` : `Happened as asked: ${n.name(spender)} may spend ${allowanceText(e, tokens, network)}.`);
+    else if (asked >= UNLIMITED_FROM && e.amount >= UNLIMITED_FROM) add('safe', `Happened as asked: ${n.name(spender)} may spend ${allowanceText(e, tokens, network)}.`);
+    else add('caution', `The permission recorded is ${e.amount === 0n ? 'nothing' : allowanceText(e, tokens, network)}, not the ${asked >= UNLIMITED_FROM ? 'unlimited amount' : amt(asked, contract)} you asked for. Check it in Spending permissions.`);
+    return out;
+  }
+  if (sig === 'setApprovalForAll(address,bool)') {
+    const operator = lower(a.operator);
+    const mine = events.filter(e => e.kind === 'approvalForAll' && e.token === contract && e.owner === own);
+    if (!mine.length) { add('caution', 'The collection recorded no change of control. A genuine collection records every one: open Spending permissions or the block explorer to see what is really allowed.'); return out; }
+    const e = mine[mine.length - 1];
+    if (e.operator !== operator) add('danger', `Control of the collection went to ${n.name(e.operator)}, not to ${n.name(operator)} as you asked.`);
+    else if (e.approved !== a.approved) add('caution', `The collection recorded the opposite of what you asked: control ${e.approved ? 'given to' : 'removed from'} ${n.name(operator)}.`);
+    else add('safe', `Happened as asked: ${n.name(operator)} ${a.approved ? 'now controls' : 'no longer controls'} the collection ${shortAddr(contract)}.`);
+    return out;
+  }
+  if (sig === 'approve(address,address,uint160,uint48)') {
+    const token = lower(a.token), spender = lower(a.spender);
+    const e = events.find(x => x.kind === 'approval' && x.standard === 'permit2' && x.owner === own && x.token === token);
+    if (contract !== PERMIT2 || !e) { add('caution', contract !== PERMIT2 ? 'This looks like a Permit2 approval, but it was sent to a contract that is not Permit2, so nothing was recorded where Permit2 permissions live. Check Spending permissions.' : 'Permit2 recorded no permission. Check Spending permissions.'); return out; }
+    if (e.spender !== spender) add('danger', `The Permit2 permission went to ${n.name(e.spender)}, not to ${n.name(spender)}.`);
+    else if (e.amount !== a.amount) add('caution', `Permit2 recorded ${allowanceText(e, tokens, network) || 'nothing'}, not the amount you asked for.`);
+    else add('safe', `Happened as asked: ${n.name(spender)} may spend ${allowanceText(e, tokens, network) || 'nothing'} through Permit2.`);
+    return out;
+  }
+  const weth = lower(network.weth);
+  if (sig === 'deposit()' && weth && contract === weth && facts.value > 0n) {
+    const got = sum(events.filter(e => e.kind === 'wrap' && e.token === weth && e.owner === own));
+    if (got === facts.value) add('safe', `Happened as asked: ${amt(got, weth)} for the ${ethText(facts.value, !!network.testnet)} you wrapped.`);
+    else add('danger', `WETH recorded ${amt(got, weth)} for the ${ethText(facts.value, !!network.testnet)} you sent. The official WETH always gives back exactly the same amount.`);
+    return out;
+  }
+  if (sig === 'withdraw(uint256)' && weth && contract === weth) {
+    const back = sum(events.filter(e => e.kind === 'unwrap' && e.token === weth && e.owner === own));
+    if (back === a[0]) add('safe', `Happened as asked: ${amt(back, weth)} turned back into ETH (the ETH arrives as an internal transfer, shown on the block explorer).`);
+    else add('caution', `WETH recorded ${amt(back, weth)} unwrapped, not the ${amt(a[0], weth)} you asked for.`);
+    return out;
+  }
+  const swap = swapAsked(call, facts, own);
+  if (swap) compareSwap(swap, facts, events, network, n, add);
+  return out;
+}
+
+// The swap the call asked for: { tokenIn, maxIn, tokenOut ('eth' for ETH paid out), min, recipient }.
+function swapAsked(call, facts, own) {
+  const sig = call.signature, a = call.args;
+  const resolve = r => { const k = lower(r); return k === UR_SENDER ? own : k; };
+  if (sig === 'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))' || sig.startsWith('multicall(')) {
+    const inner = sig.startsWith('multicall(') ? [...a.data] : [facts.input];
+    const parts = inner.map(d => decodeCall(d)).filter(Boolean);
+    const s = parts.find(p => p.name === 'exactInputSingle'), unwrap = parts.find(p => p.name === 'unwrapWETH9');
+    if (!s) return null;
+    const p = s.args.params;
+    return { router: 'fynx', tokenIn: lower(p.tokenIn), maxIn: facts.value > 0n ? null : p.amountIn, tokenOut: unwrap ? 'eth' : lower(p.tokenOut), min: unwrap ? (unwrap.args.amountMinimum > p.amountOutMinimum ? unwrap.args.amountMinimum : p.amountOutMinimum) : p.amountOutMinimum, recipient: unwrap ? resolve(unwrap.args.recipient) : resolve(p.recipient) };
+  }
+  if (sig.startsWith('execute(')) {
+    let steps; try { steps = readUniversal(a.commands, [...a.inputs]); } catch { return null; }
+    let last = null, first = null;
+    for (const s of steps) {
+      const x = s.args;
+      if (['v3-in', 'v3-out', 'v2-in', 'v2-out'].includes(s.kind)) {
+        let path;
+        if (s.kind.startsWith('v3')) { const p = decodeV3Path(x[3]); if (!p) return null; path = s.kind === 'v3-out' ? [...p.tokens].reverse() : p.tokens; } else path = [...x[3]];
+        const exactIn = s.kind.endsWith('-in');
+        if (!first && x[4]) first = { tokenIn: lower(path[0]), maxIn: exactIn ? (x[1] === UR_BALANCE ? null : x[1]) : x[2] };
+        last = { tokenOut: lower(path[path.length - 1]), min: exactIn ? x[2] : x[1], recipient: lower(x[0]) };
+      } else if (s.kind === 'unwrap' && last) last = { tokenOut: 'eth', min: x[1] > last.min ? x[1] : last.min, recipient: lower(x[0]) };
+      else if (s.kind === 'sweep' && last && lower(x[0]) === last.tokenOut) last = { tokenOut: last.tokenOut, min: x[2] > last.min ? x[2] : last.min, recipient: lower(x[1]) };
+      else if (s.kind === 'v4' || s.kind === 'other' || s.kind === 'unreadable') return null;
+    }
+    if (!last || last.recipient === UR_SELF) return null;
+    return { router: 'universal', tokenIn: first?.tokenIn || null, maxIn: facts.value > 0n ? null : first?.maxIn ?? null, ...last, recipient: resolve(last.recipient) };
+  }
+  return null;
+}
+
+function compareSwap(swap, facts, events, network, n, add) {
+  const tokens = facts.tokens || {};
+  const amt = (amount, token) => amountOf({ standard: 'erc20', amount, token }, tokens, network);
+  const weth = lower(network.weth);
+  const known = n.isKnown(facts.to);
+  if (swap.tokenIn && swap.maxIn !== null && swap.maxIn !== undefined) {
+    const paid = sum(events.filter(e => e.kind === 'transfer' && e.standard === 'erc20' && e.token === swap.tokenIn && e.from === n.ownAddress));
+    if (paid > swap.maxIn) add('danger', `More left your wallet than the swap allowed: ${amt(paid, swap.tokenIn)} instead of at most ${amt(swap.maxIn, swap.tokenIn)}.`);
+  }
+  if (swap.tokenOut === 'eth') {
+    // ETH paid out by a router is an internal transfer the receipt does not show; the WETH it unwrapped is.
+    const unwrapped = weth ? sum(events.filter(e => e.kind === 'unwrap' && e.token === weth)) : 0n;
+    const eth = `${unitsText(swap.min, 18) || '0'} ${network.testnet ? 'test ETH' : 'ETH'}`;
+    if (!unwrapped) add('caution', `The swap should have paid out at least ${eth}, but the receipt shows no WETH being turned into ETH. Check the block explorer’s “internal transactions” tab to see whether any ETH arrived.`);
+    else if (unwrapped < swap.min) add('danger', `The router turned only ${unitsText(unwrapped, 18)} WETH into ETH, less than the minimum of ${eth}. A genuine Uniswap router stops the swap instead, so this router is not genuine.`);
+    else add('safe', `The router turned ${unitsText(unwrapped, 18)} WETH into ETH for you, at least the ${eth} asked for. The ETH itself arrives as an internal transfer (block explorer → “internal transactions”).`);
+    return;
+  }
+  const got = sum(events.filter(e => e.kind === 'transfer' && e.standard === 'erc20' && e.token === swap.tokenOut && e.to === swap.recipient));
+  const where = swap.recipient === n.ownAddress ? 'your wallet' : n.name(swap.recipient);
+  if (got >= swap.min && got > 0n) add('safe', `Happened as asked: ${amt(got, swap.tokenOut)} arrived in ${where}, at least the ${amt(swap.min, swap.tokenOut)} asked for.`);
+  else if (got === 0n && swap.min === 0n) add('caution', `Nothing of ${tokenLabel(swap.tokenOut, tokens, network)} arrived in ${where}, and the swap had no minimum, so the router was allowed to pay nothing.`);
+  else if (!known || pinnedToken(swap.tokenOut, network)) add('danger', `Only ${amt(got, swap.tokenOut)} arrived in ${where}, less than the minimum of ${amt(swap.min, swap.tokenOut)}. A genuine Uniswap router stops the whole swap instead, so ${known ? 'this token' : 'this router'} is not genuine.`);
+  else add('caution', `Only ${amt(got, swap.tokenOut)} arrived in ${where}, less than the minimum of ${amt(swap.min, swap.tokenOut)}. The router checks the minimum before paying out, so ${tokenLabel(swap.tokenOut, tokens, network)} probably takes a fee on every transfer: check it in Token check.`, swap.tokenOut);
 }
 
 // ---- Reading ----
@@ -453,6 +598,18 @@ export function explainTransaction(facts, network = {}, ctx = {}) {
     if (facts.logsCut) flag('caution', `This transaction has more than ${MAX_LOGS} events; only the first ${MAX_LOGS} were read. Open it on the block explorer for the rest.`);
   }
 
+  // What you asked for, and whether the receipt shows it happened that way.
+  const request = requestOf(facts, network, ctx);
+  if (request) {
+    request.heading = pending ? 'What it asks for' : failed ? 'What it tried to do' : 'What you asked for';
+    request.checks = compareRequest(facts, events, network, { ...ctx, namer: n });
+    for (const c of request.checks) {
+      if (c.level === 'danger') { danger++; actions.add('emergency'); actions.add('permissions'); }
+      else if (c.level === 'caution') caution++;
+      if (c.token && !firstUnknownToken && !pinnedToken(c.token, network)) firstUnknownToken = c.token;
+    }
+    if (request.checks.some(c => c.level === 'danger')) advice.push('What happened is not what you asked for. Treat the contract as hostile: do not use it again, and remove any permission it has in Spending permissions.');
+  }
   if (!own) advice.push('Connect your wallet to see what this transaction did to it; without it the check lists what moved between addresses.');
   if (own && !sentByYou && !you.length && !lines.some(l => /your wallet/i.test(l.text))) advice.push('This transaction did not touch your connected wallet. If it was a customer’s, the lines above say what moved between their addresses.');
   if (!failed && !pending) advice.push('ETH that a contract passes on inside a transaction (for example a swap paying out ETH) does not appear in the receipt; the block explorer’s “internal transactions” tab shows it.');
@@ -468,8 +625,6 @@ export function explainTransaction(facts, network = {}, ctx = {}) {
         : caution ? `${plural(caution, 'thing')} worth a look`
           : you.length ? 'Nothing unusual for your wallet' : 'Nothing alarming found';
   const what = summaryLine({ facts, own, sentByYou, you, events, failed, pending, where, n });
-  const request = requestOf(facts, network, ctx);
-  if (request) request.heading = pending ? 'What it asks for' : failed ? 'What it tried to do' : 'What you asked for';
   if (facts.to && typeof facts.input === 'string' && facts.input.length >= 10 && !facts.example) actions.add('signcheck');
   return { level, verdict, what, you, events: lines, facts: factsRows, advice, actions: [...actions], token: firstUnknownToken, explorer, call, request };
 }
@@ -505,6 +660,7 @@ export function txText(result, facts, network = {}) {
     ...(result.you.length ? ['Your wallet:', ...result.you.map(m => `  ${dir[m.dir]} ${m.text}`)] : []),
     result.call && facts.to ? `Function called: ${result.call.text}` : '',
     ...(result.request ? [`${result.request.heading || 'What you asked for'}: ${result.request.verdict}. ${result.request.what}`] : []),
+    ...(result.request?.checks?.length ? ['Did it happen as asked?', ...result.request.checks.map(f => `  ${mark[f.level] || '-'} ${f.text}`)] : []),
     ...result.events.map(f => `${mark[f.level] || '-'} ${f.text}`),
     ...result.advice.map(a => `- ${a}`),
     result.explorer ? `Explorer: ${result.explorer}` : '',

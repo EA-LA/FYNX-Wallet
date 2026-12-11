@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-11 16:15 UTC — [autopilot] Transaction check: "Did it happen as asked?"
+
+- Owner workspace → Crypto tools → Transaction check: for a transaction your wallet sent, FYNX now compares what you asked for with what actually happened on the network, and says so in plain words under a new "Did it happen as asked?" list.
+- It catches the marks of fake or broken contracts: a "send" where the tokens went somewhere else or more left your wallet than you asked, a token that kept part of what you sent, an "approve" the token never recorded, a permission that went to a different address, and a swap that paid out less than its minimum (impossible with the real Uniswap router).
+- Works for token sends, spending permissions (including Permit2 and NFT "approve all"), wrapping and unwrapping ETH, FYNX swaps and Uniswap app swaps. Serious mismatches raise the result to "needs you now" and show the emergency plan and Spending permissions buttons; a suspicious token opens Token check. Included in "Copy result".
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Crypto tools → What did this transaction do?).
+
 ## 2026-12-11 12:40 UTC — [autopilot] Transaction check: which function it called and what you asked for
 - **What did this transaction do?** now shows a **Function called** line in plain words, for example "transferFrom: move tokens using a permission given earlier", "approve: give or change a spending permission" or "execute: run Uniswap Universal Router steps (a swap)". Functions FYNX cannot name are shown by their short code with a pointer to the block explorer; plain ETH payments say so.
 - For a transaction **your wallet sent**, a new **What you asked for** box reads the request itself: what you allowed, to whom, how much, and what a swap was supposed to pay you, with warnings such as "no minimum" or "the spender is unknown". For a failed one it says **What it tried to do**; for one still waiting, **What it asks for**.

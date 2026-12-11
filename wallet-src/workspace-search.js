@@ -47,7 +47,7 @@ const PART_WORDS = {
     fees: 'fee fees gas gwei cost network fee data fee how much eth keep',
     swap: 'swap exchange uniswap convert slippage quote result received rate', permissions: 'approval allowance revoke spend spender', signcheck: 'signature sign signing request permit permit2 typed data eip-712 sign in message what am i signing scam approval verify signature who signed prove ownership universal router uniswap app swap fee lockdown decimals',
     tokencheck: 'token check is this token real fake token scam token airdrop free tokens unknown token copy usdc look-alike name claim reward website honeypot contract address',
-    txcheck: 'transaction check what did this transaction do explain transaction receipt drained drainer stolen funds gone money left wallet approval given set approval for all nft permit eip-7702 smart account upgrade address poisoning zero transfer dust tokens in out customer transaction id',
+    txcheck: 'transaction check what did this transaction do explain transaction receipt drained drainer stolen funds gone money left wallet approval given set approval for all nft permit eip-7702 smart account upgrade address poisoning zero transfer dust tokens in out customer transaction id fake token contract fee on transfer swap paid less than minimum did it happen as asked',
     track: 'track transaction hash stuck pending nonce speed up cancel replaced dropped confirmations swap result received',
     fiat: 'buy sell card bank transak checkout on-ramp', mainnet: 'real money mainnet limits switch base turn on eth in dollars price',
     portfolio: 'portfolio history transfers reconciliation register statement',

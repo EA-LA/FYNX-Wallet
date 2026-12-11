@@ -2012,6 +2012,9 @@ function renderTxCheck() {
     show('#xc-call-facts', req.facts.length > 0);
     $('#xc-call-notes').replaceChildren(...req.notes.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
     show('#xc-call-notes', req.notes.length > 0);
+    const checks = req.checks || [];
+    $('#xc-match').replaceChildren(...checks.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
+    show('#xc-match-box', checks.length > 0);
   }
   show('#xc-call-box', !!req);
   $('#xc-flags').replaceChildren(...result.events.map(f => el('li', `sc-flag is-${f.level}`, f.text)));
