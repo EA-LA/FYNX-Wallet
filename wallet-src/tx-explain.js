@@ -14,7 +14,7 @@
 import { Interface, getAddress, id as topicOf, verifyAuthorization } from 'ethers';
 import { looksSecret } from './launch-tracker.js';
 import { decodeText, decodeUint, unitsText, advertises, oddCharacters, claimedTicker, SELECTORS } from './token-check.js';
-import { knownAddresses, explainRequest, readUniversal, summarizeV4, decodeV3Path, UNLIMITED_FROM, PERMIT2, MAX_INPUT, UR_SENDER, UR_SELF, UR_BALANCE } from './sign-check.js';
+import { knownAddresses, explainRequest, readUniversal, readRouterSwaps, ROUTER02_CALLS, summarizeV4, decodeV3Path, UNLIMITED_FROM, PERMIT2, MAX_INPUT, UR_SENDER, UR_SELF, UR_BALANCE } from './sign-check.js';
 import { isLookalike } from './address-check.js';
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -90,10 +90,7 @@ const CALLS = new Interface([
   'function lockdown((address token,address spender)[] approvals)',
   'function invalidateNonces(address token,address spender,uint48 newNonce)',
   'function transferFrom(address from,address to,uint160 amount,address token)',
-  'function exactInputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)',
-  'function multicall(uint256 deadline,bytes[] data)',
-  'function multicall(bytes[] data)',
-  'function unwrapWETH9(uint256 amountMinimum,address recipient)',
+  ...ROUTER02_CALLS,
   'function execute(bytes commands,bytes[] inputs,uint256 deadline)',
   'function execute(bytes commands,bytes[] inputs)',
 ]);
@@ -118,7 +115,18 @@ const PLAIN = Object.freeze({
   'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))': 'swap on Uniswap',
   'multicall(uint256,bytes[])': 'run several steps (a Uniswap swap)',
   'multicall(bytes[])': 'run several steps in one',
+  'multicall(bytes32,bytes[])': 'run several steps in one',
+  'exactInput((bytes,address,uint256,uint256))': 'swap on Uniswap through one or more pools',
+  'exactOutputSingle((address,address,uint24,address,uint256,uint256,uint160))': 'swap on Uniswap for an exact amount',
+  'exactOutput((bytes,address,uint256,uint256))': 'swap on Uniswap for an exact amount, through one or more pools',
+  'swapExactTokensForTokens(uint256,uint256,address[],address)': 'swap on Uniswap v2 pools',
+  'swapTokensForExactTokens(uint256,uint256,address[],address)': 'swap on Uniswap v2 pools for an exact amount',
   'unwrapWETH9(uint256,address)': 'unwrap WETH to ETH',
+  'unwrapWETH9(uint256)': 'unwrap WETH to ETH',
+  'sweepToken(address,uint256,address)': 'pay out what the router holds of a token',
+  'sweepToken(address,uint256)': 'pay out what the router holds of a token',
+  'refundETH()': 'return leftover ETH',
+  'wrapETH(uint256)': 'wrap ETH inside the router',
   'execute(bytes,bytes[],uint256)': 'run Uniswap Universal Router steps (a swap)',
   'execute(bytes,bytes[])': 'run Uniswap Universal Router steps (a swap)',
 });
@@ -234,21 +242,23 @@ export function compareRequest(facts = {}, events = [], network = {}, ctx = {}) 
     return out;
   }
   const swap = swapAsked(call, facts, own);
-  if (swap) compareSwap(swap, facts, events, network, n, add);
+  for (const s of swap ? [].concat(swap) : []) compareSwap(s, facts, events, network, n, add);
   return out;
 }
 
+const ROUTER02_SWAP_CALLS = new Set(['multicall', 'exactInputSingle', 'exactInput', 'exactOutputSingle', 'exactOutput', 'swapExactTokensForTokens', 'swapTokensForExactTokens']);
 // The swap the call asked for: { tokenIn, maxIn, tokenOut ('eth' for ETH paid out), min, recipient }.
 function swapAsked(call, facts, own) {
   const sig = call.signature, a = call.args;
   const resolve = r => { const k = lower(r); return k === UR_SENDER ? own : k; };
-  if (sig === 'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))' || sig.startsWith('multicall(')) {
-    const inner = sig.startsWith('multicall(') ? [...a.data] : [facts.input];
-    const parts = inner.map(d => decodeCall(d)).filter(Boolean);
-    const s = parts.find(p => p.name === 'exactInputSingle'), unwrap = parts.find(p => p.name === 'unwrapWETH9');
-    if (!s) return null;
-    const p = s.args.params;
-    return { router: 'fynx', tokenIn: lower(p.tokenIn), maxIn: facts.value > 0n ? null : p.amountIn, tokenOut: unwrap ? 'eth' : lower(p.tokenOut), min: unwrap ? (unwrap.args.amountMinimum > p.amountOutMinimum ? unwrap.args.amountMinimum : p.amountOutMinimum) : p.amountOutMinimum, recipient: unwrap ? resolve(unwrap.args.recipient) : resolve(p.recipient) };
+  if (ROUTER02_SWAP_CALLS.has(call.name)) {
+    // SwapRouter02 (FYNX's own swap, or a bundle of several swaps from another app): one comparison per payout. The
+    // amount paid in is checked once, and only when every swap pays with the same token.
+    const b = readRouterSwaps(call.name === 'multicall' ? [...a.data] : [facts.input], facts.to);
+    if (!b.swaps || !b.payouts.length) return null;
+    const single = b.paidIn.length === 1 ? b.paidIn[0] : null;
+    const list = b.payouts.filter(o => o.to).map((o, i) => ({ router: 'fynx', tokenIn: i === 0 && single ? single.token : null, maxIn: i === 0 && single && !(facts.value > 0n) ? single.amount : null, tokenOut: o.token, min: o.min, recipient: resolve(o.to) }));
+    return list.length ? list : null;
   }
   if (sig.startsWith('execute(')) {
     let steps; try { steps = readUniversal(a.commands, [...a.inputs]); } catch { return null; }

@@ -25,7 +25,31 @@ export const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3';
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const ZERO = '0x0000000000000000000000000000000000000000';
 
+// Uniswap SwapRouter02 (the router FYNX's own swap uses, also used by many apps): function layouts from Uniswap
+// swap-router-contracts (IV3SwapRouter, IV2SwapRouter, IPeripheryPaymentsExtended, IMulticallExtended).
+const ROUTER02 = [
+  'function exactInputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)',
+  'function exactInput((bytes path,address recipient,uint256 amountIn,uint256 amountOutMinimum) params)',
+  'function exactOutputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountOut,uint256 amountInMaximum,uint160 sqrtPriceLimitX96) params)',
+  'function exactOutput((bytes path,address recipient,uint256 amountOut,uint256 amountInMaximum) params)',
+  'function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,address[] path,address to)',
+  'function swapTokensForExactTokens(uint256 amountOut,uint256 amountInMax,address[] path,address to)',
+  'function multicall(uint256 deadline,bytes[] data)',
+  'function multicall(bytes32 previousBlockhash,bytes[] data)',
+  'function multicall(bytes[] data)',
+  'function unwrapWETH9(uint256 amountMinimum,address recipient)',
+  'function unwrapWETH9(uint256 amountMinimum)',
+  'function sweepToken(address token,uint256 amountMinimum,address recipient)',
+  'function sweepToken(address token,uint256 amountMinimum)',
+  'function refundETH()',
+  'function wrapETH(uint256 value)',
+];
+export const ROUTER02_CALLS = Object.freeze([...ROUTER02]);
+const ROUTER02_NAMES = new Set(['exactInputSingle', 'exactInput', 'exactOutputSingle', 'exactOutput', 'swapExactTokensForTokens', 'swapTokensForExactTokens', 'multicall', 'unwrapWETH9', 'sweepToken', 'refundETH', 'wrapETH']);
+const SR = new Interface(ROUTER02);
+
 const ERC = new Interface([
+  ...ROUTER02,
   'function transfer(address to,uint256 amount)',
   'function approve(address spender,uint256 amount)',
   'function transferFrom(address from,address to,uint256 amount)',
@@ -35,10 +59,6 @@ const ERC = new Interface([
   'function safeTransferFrom(address from,address to,uint256 tokenId,bytes data)',
   'function permit(address owner,address spender,uint256 value,uint256 deadline,uint8 v,bytes32 r,bytes32 s)',
   'function approve(address token,address spender,uint160 amount,uint48 expiration)',
-  'function exactInputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)',
-  'function multicall(uint256 deadline,bytes[] data)',
-  'function multicall(bytes[] data)',
-  'function unwrapWETH9(uint256 amountMinimum,address recipient)',
   // Uniswap Universal Router (what the Uniswap app and many wallets send for a swap).
   'function execute(bytes commands,bytes[] inputs,uint256 deadline)',
   'function execute(bytes commands,bytes[] inputs)',
@@ -243,30 +263,8 @@ function explainCall(data, to, value, ctx, now) {
     if (!sp.known) flag(r, 'danger', 'The spender is unknown.');
     return r;
   }
-  // Uniswap swap router calls (the kind FYNX's Step 4 builds).
-  if (name === 'multicall' || name === 'exactInputSingle' || name === 'unwrapWETH9') {
-    const inner = name === 'multicall' ? [...a.data] : [data];
-    const parts = [];
-    for (const d of inner) { try { parts.push(ERC.parseTransaction({ data: d })); } catch { parts.push(null); } }
-    const swap = parts.find(p => p?.name === 'exactInputSingle'), unwrap = parts.find(p => p?.name === 'unwrapWETH9');
-    const unknownParts = parts.filter(p => !p || !['exactInputSingle', 'unwrapWETH9'].includes(p.name)).length;
-    if (!swap) return explainUnknownMulticall(to, value, target, now, a, name);
-    const p = swap.args.params;
-    const inInfo = tokenInfo(p.tokenIn);
-    const payWith = inInfo?.symbol === 'WETH' && value > 0n ? `${unitsText(p.amountIn, 18)} ETH` : amountText(p.amountIn, p.tokenIn);
-    const getOut = unwrap ? `${unitsText(p.amountOutMinimum, 18)} ETH` : amountText(p.amountOutMinimum, p.tokenOut);
-    const rcpt = who(unwrap ? unwrap.args.recipient : p.recipient, known);
-    const routerOk = target.kind === 'fynx';
-    const r = RESULT('transaction', routerOk && rcpt.kind === 'own' && !unknownParts ? 'safe' : 'caution', 'A swap', `Swaps ${payWith} for at least ${getOut}, paid to ${rcpt.text}.`);
-    r.facts.push(['Router', target.text], ['You pay', payWith], ['You get at least', getOut], ['Paid to', rcpt.text]);
-    if (name === 'multicall' && a.length === 2) r.facts.push(['Must happen before', untilText(a.deadline, now).text]);
-    if (!routerOk) flag(r, 'caution', 'The router is not the one FYNX uses. Make sure the app is the one you opened.');
-    if (!rcpt.known) { flag(r, 'danger', 'The swapped tokens go to an address that is not yours.'); raise(r, 'danger'); }
-    else if (rcpt.kind !== 'own') flag(r, 'caution', 'The swapped tokens do not go to your connected wallet.');
-    if (p.amountOutMinimum === 0n) { flag(r, 'danger', 'There is no minimum: you could receive almost nothing. FYNX always sets one.'); raise(r, 'danger'); }
-    if (unknownParts) { flag(r, 'caution', `It also does ${unknownParts} other thing(s) FYNX cannot read.`); raise(r, 'caution'); }
-    return r;
-  }
+  // Uniswap SwapRouter02 calls (the kind FYNX's Step 4 builds, and bundles of several swaps from other apps).
+  if (ROUTER02_NAMES.has(name)) return explainRouter02(name, sig, a, data, to, value, target, known, now);
   if (name === 'execute') return explainUniversal(a, to, value, target, ctx, now);
   if (name === 'lockdown' || name === 'invalidateNonces' || name === 'invalidateUnorderedNonces' || sig === 'transferFrom(address,address,uint160,address)') return explainPermit2Call(name, sig, a, to, target, known);
   return RESULT('transaction', 'caution', 'A contract action', `Calls ${sig} on ${target.text}.`);
@@ -325,6 +323,125 @@ export function decodeV3Path(hex) {
 
 const tokenName = t => (lower(t) === ZERO ? 'ETH' : tokenInfo(t)?.symbol || shortAddr(checksum(t)));
 const feeText = f => `${(f / 10000).toLocaleString('en-US', { maximumFractionDigits: 4 })}% pool`;
+
+// ---------- Uniswap SwapRouter02 bundles (multicall) ----------
+// Reads the steps of a SwapRouter02 call (one call, or the list inside multicall) and follows the tokens through them.
+// Router conventions (swap-router-contracts Constants.sol and V3SwapRouter.sol): recipient 0x…01 = the sender,
+// 0x…02 = the router itself (held for a later step); a v3 swap to 0x0 also leaves the tokens in the router; an exact-in
+// amount of 0 (CONTRACT_BALANCE) spends everything the router holds of the input token; ETH sent with the call pays
+// for WETH inputs. Returns { steps, swaps, paidIn: [{ token, amount, atMost }], payouts: [{ token ('eth' for ETH),
+// min, to }], left: [{ token, amount }], refund, wrap, unknown }. Pure.
+export function readRouterSwaps(datas, router = null) {
+  const self = lower(router);
+  const place = (address, v3) => { const k = lower(address); if (!k) return null; return k === UR_SELF || k === self || (v3 && k === ZERO) ? 'router' : k; };
+  const steps = [];
+  let unknown = 0;
+  for (const d of Array.isArray(datas) ? datas : []) {
+    let p = null;
+    try { p = SR.parseTransaction({ data: d }); } catch { p = null; }
+    if (!p || p.name === 'multicall') { unknown += 1; continue; }
+    const a = p.args;
+    if (p.name === 'exactInputSingle' || p.name === 'exactOutputSingle') {
+      const x = a.params, exactIn = p.name === 'exactInputSingle';
+      steps.push({ kind: 'swap', pools: 'v3', exactIn, route: [lower(x.tokenIn), lower(x.tokenOut)], fees: [Number(x.fee)], amount: exactIn ? x.amountIn : x.amountOut, limit: exactIn ? x.amountOutMinimum : x.amountInMaximum, to: place(x.recipient, true) });
+    } else if (p.name === 'exactInput' || p.name === 'exactOutput') {
+      const x = a.params, exactIn = p.name === 'exactInput', path = decodeV3Path(x.path);
+      if (!path) { unknown += 1; continue; }
+      // exactOutput's path is written backwards: the token you get comes first.
+      const route = exactIn ? path.tokens : [...path.tokens].reverse(), fees = exactIn ? path.fees : [...path.fees].reverse();
+      steps.push({ kind: 'swap', pools: 'v3', exactIn, route, fees, amount: exactIn ? x.amountIn : x.amountOut, limit: exactIn ? x.amountOutMinimum : x.amountInMaximum, to: place(x.recipient, true) });
+    } else if (p.name === 'swapExactTokensForTokens' || p.name === 'swapTokensForExactTokens') {
+      const exactIn = p.name === 'swapExactTokensForTokens', route = [...a.path].map(lower);
+      if (route.length < 2 || route.some(t => !t)) { unknown += 1; continue; }
+      steps.push({ kind: 'swap', pools: 'v2', exactIn, route, fees: null, amount: exactIn ? a.amountIn : a.amountOut, limit: exactIn ? a.amountOutMin : a.amountInMax, to: place(a.to, false) });
+    } else if (p.name === 'unwrapWETH9') steps.push({ kind: 'unwrap', min: a.amountMinimum, to: a.length > 1 ? place(a.recipient, false) : UR_SENDER });
+    else if (p.name === 'sweepToken') steps.push({ kind: 'sweep', token: lower(a.token), min: a.amountMinimum, to: a.length > 2 ? place(a.recipient, false) : UR_SENDER });
+    else if (p.name === 'refundETH') steps.push({ kind: 'refund' });
+    else if (p.name === 'wrapETH') steps.push({ kind: 'wrap', amount: a.value });
+    else unknown += 1;
+  }
+  const held = new Map(), paid = new Map(), payouts = [];
+  let refund = false, wrap = 0n, swaps = 0;
+  const isWeth = t => tokenInfo(t)?.symbol === 'WETH';
+  const pay = (token, min, to) => {
+    const same = payouts.find(o => o.token === token && o.to === to);
+    if (same) same.min += min; else payouts.push({ token, min, to });
+  };
+  for (const s of steps) {
+    if (s.kind === 'swap') {
+      swaps += 1;
+      const tin = s.route[0], tout = s.route[s.route.length - 1];
+      if (s.exactIn && s.amount === 0n) held.delete(tin);
+      else {
+        const before = paid.get(tin) || { token: tin, amount: 0n, atMost: false };
+        paid.set(tin, { token: tin, amount: before.amount + (s.exactIn ? s.amount : s.limit), atMost: before.atMost || !s.exactIn });
+      }
+      const out = s.exactIn ? s.limit : s.amount;
+      if (s.to === 'router') held.set(tout, (held.get(tout) || 0n) + out);
+      else pay(tout, out, s.to);
+    } else if (s.kind === 'unwrap') {
+      let token = [...held.keys()].find(isWeth);
+      if (!token && held.size === 1) token = [...held.keys()][0];
+      const inRouter = token ? held.get(token) : 0n;
+      if (token) held.delete(token);
+      pay('eth', s.min > inRouter ? s.min : inRouter, s.to === 'router' ? null : s.to);
+    } else if (s.kind === 'sweep') {
+      const inRouter = held.get(s.token) || 0n;
+      held.delete(s.token);
+      pay(s.token, s.min > inRouter ? s.min : inRouter, s.to === 'router' ? null : s.to);
+    } else if (s.kind === 'refund') refund = true;
+    else if (s.kind === 'wrap') wrap += s.amount;
+  }
+  return { steps, swaps, paidIn: [...paid.values()], payouts, left: [...held].map(([token, amount]) => ({ token, amount })), refund, wrap, unknown };
+}
+
+// One line per swap step for the facts list: route, pools and the amounts the step itself fixes.
+function routerStepText(s) {
+  const route = s.route.map(tokenName).join(' → ');
+  const pools = s.pools === 'v2' ? 'Uniswap v2 pools' : s.fees.map(feeText).join(', ');
+  const tin = s.route[0], tout = s.route[s.route.length - 1];
+  const amounts = s.exactIn
+    ? `${s.amount === 0n ? `everything the router holds of ${tokenName(tin)}` : amountText(s.amount, tin)} in, at least ${amountText(s.limit, tout)} out`
+    : `exactly ${amountText(s.amount, tout)} out, at most ${amountText(s.limit, tin)} in`;
+  return `${route} (${pools}): ${amounts}${s.to === 'router' ? ', kept by the router for the next step' : ''}`;
+}
+
+function explainRouter02(name, sig, a, data, to, value, target, known, now) {
+  const inner = name === 'multicall' ? [...a.data] : [data];
+  const b = readRouterSwaps(inner, to);
+  if (!b.swaps) return explainUnknownMulticall(to, value, target, now, a, name);
+  const ethFor = token => value > 0n && tokenInfo(token)?.symbol === 'WETH';
+  const pays = b.paidIn.map(p => `${p.atMost ? 'at most ' : ''}${ethFor(p.token) ? `${unitsText(p.amount, 18)} ETH` : amountText(p.amount, p.token)}`);
+  const gets = b.payouts.map(o => (o.token === 'eth' ? `${unitsText(o.min, 18)} ETH` : amountText(o.min, o.token)));
+  const rcpts = b.payouts.map(o => (o.to ? urWho(o.to, known) : { text: 'the router itself (nobody takes it out)', known: false, kind: 'router' }));
+  const sameRcpt = rcpts.length && rcpts.every(r => r.text === rcpts[0].text);
+  const routerOk = target.kind === 'fynx';
+  const mine = r => r.kind === 'own' || r.kind === 'self';
+  const several = b.swaps > 1;
+  const paidTo = !rcpts.length ? 'with nothing paid out' : sameRcpt ? `paid to ${rcpts[0].text}` : 'paid to different addresses (below)';
+  const what = `${several ? `${b.swaps} swaps in one transaction: ` : ''}Swaps ${pays.join(' and ') || 'tokens the router already holds'} for at least ${gets.join(' and ') || 'nothing'}, ${paidTo}.`;
+  const r = RESULT('transaction', routerOk && rcpts.length && rcpts.every(mine) && !b.unknown ? 'safe' : 'caution', several ? `${b.swaps} swaps in one` : 'A swap', what);
+  r.facts.push(['Router', target.text], ['You pay', pays.join(' and ') || 'nothing new'], ['You get at least', gets.join(' and ') || 'nothing']);
+  if (sameRcpt) r.facts.push(['Paid to', rcpts[0].text]);
+  else rcpts.forEach((x, i) => r.facts.push([`Paid to (${gets[i]})`, x.text]));
+  const swapSteps = b.steps.filter(s => s.kind === 'swap');
+  if (several || swapSteps.some(s => s.route.length > 2 || !s.exactIn || s.pools === 'v2')) swapSteps.forEach((s, i) => r.facts.push([several ? `Step ${i + 1}` : 'Route', routerStepText(s)]));
+  if (b.refund) r.facts.push(['Leftover ETH', 'returned to you at the end']);
+  if (sig === 'multicall(uint256,bytes[])') r.facts.push(['Must happen before', untilText(a.deadline, now).text]);
+  const note = (level, text) => { flag(r, level, text); raise(r, level); };
+  if (!routerOk) flag(r, 'caution', 'The router is not the one FYNX uses. Make sure the app is the one you opened.');
+  if (!rcpts.length) note('danger', 'Nothing is paid out: the swapped tokens stay in the router, where anyone can take them.');
+  if (rcpts.some(x => !x.known)) note('danger', 'The swapped tokens go to an address that is not yours.');
+  else if (rcpts.some(x => !mine(x))) flag(r, 'caution', 'The swapped tokens do not go to your connected wallet.');
+  if (b.payouts.some(o => o.min === 0n)) note('danger', 'There is no minimum: you could receive almost nothing. FYNX always sets one.');
+  if (b.left.length && rcpts.length) note('caution', `${b.left.map(l => tokenName(l.token)).join(' and ')} from an earlier step stay${b.left.length === 1 ? 's' : ''} in the router afterwards, where anyone can take ${b.left.length === 1 ? 'it' : 'them'}.`);
+  if (value > 0n && !b.refund) {
+    if (swapSteps.some(s => !s.exactIn && ethFor(s.route[0]))) note('caution', `You send ${unitsText(value, 18)} ETH, but the swap may need less and no step returns the rest (“refund ETH”): the leftover would stay in the router.`);
+    else if (!b.paidIn.some(p => ethFor(p.token)) && !b.wrap) note('caution', `You send ${unitsText(value, 18)} ETH with it, but no step pays with ETH: it would stay in the router.`);
+  }
+  if (b.unknown) note('caution', `It also does ${b.unknown} other thing(s) FYNX cannot read.`);
+  return r;
+}
 
 function urWho(address, known) {
   const k = lower(address);

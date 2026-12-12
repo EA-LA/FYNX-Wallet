@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-12 04:10 UTC — [autopilot] Signature check and Transaction check read swap bundles
+
+- **Crypto tools → Signature check** now reads swaps that go through more than one pool, swaps for an exact amount, older Uniswap v2 pools and bundles of several swaps in one transaction. You see what you pay, what you get at least and who gets it, plus one line per step (the route, the pools and the amounts).
+- New warnings: when nothing is paid out, when tokens from one step are left behind in the router where anyone can take them, when you send ETH but no step uses it or returns the rest, and when the final step has no minimum.
+- **Crypto tools → Transaction check** compares each payout of such a bundle with what really arrived ("Did it happen as asked?"), and names these swap functions in plain words.
+- See it at https://ea-la.github.io/FYNX-Wallet/owner.html (Crypto tools → Signature check / Transaction check). Read-only: nothing is signed or sent.
+
 ## 2026-12-12 00:20 UTC — [autopilot] Signature check and Transaction check now read Uniswap v4 swaps
 
 - Owner workspace → Crypto tools → **Signature check** now reads swaps that go through **Uniswap v4 pools** (more and more of the Uniswap app's swaps), which it could not read before. Each step is shown in plain words: the swap and its route, what is taken from your wallet, what is sent and to whom, app fees, and leftovers.
