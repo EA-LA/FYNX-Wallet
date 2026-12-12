@@ -14,7 +14,7 @@
 import { Interface, getAddress, id as topicOf, verifyAuthorization } from 'ethers';
 import { looksSecret } from './launch-tracker.js';
 import { decodeText, decodeUint, unitsText, advertises, oddCharacters, claimedTicker, SELECTORS } from './token-check.js';
-import { knownAddresses, explainRequest, readUniversal, decodeV3Path, UNLIMITED_FROM, PERMIT2, MAX_INPUT, UR_SENDER, UR_SELF, UR_BALANCE } from './sign-check.js';
+import { knownAddresses, explainRequest, readUniversal, summarizeV4, decodeV3Path, UNLIMITED_FROM, PERMIT2, MAX_INPUT, UR_SENDER, UR_SELF, UR_BALANCE } from './sign-check.js';
 import { isLookalike } from './address-check.js';
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -261,9 +261,17 @@ function swapAsked(call, facts, own) {
         const exactIn = s.kind.endsWith('-in');
         if (!first && x[4]) first = { tokenIn: lower(path[0]), maxIn: exactIn ? (x[1] === UR_BALANCE ? null : x[1]) : x[2] };
         last = { tokenOut: lower(path[path.length - 1]), min: exactIn ? x[2] : x[1], recipient: lower(x[0]) };
+      } else if (s.kind === 'v4') {
+        // Uniswap v4: tokens are paid in (SETTLE) and out (TAKE) by the pool manager; ETH is paid out as plain ETH.
+        if (!s.actions) return null;
+        const v = summarizeV4(s.actions);
+        if (v.other.length || !v.output || v.elsewhere.some(t => t.amount > 0n)) return null;
+        const paid = v.paidIn.find(p => p.token !== ZERO);
+        if (!first && paid) first = { tokenIn: paid.token, maxIn: paid.amount > 0n && paid.amount < UR_BALANCE ? paid.amount : null };
+        last = { tokenOut: v.output.token === ZERO ? 'eth-native' : v.output.token, min: v.output.min, recipient: v.output.to };
       } else if (s.kind === 'unwrap' && last) last = { tokenOut: 'eth', min: x[1] > last.min ? x[1] : last.min, recipient: lower(x[0]) };
-      else if (s.kind === 'sweep' && last && lower(x[0]) === last.tokenOut) last = { tokenOut: last.tokenOut, min: x[2] > last.min ? x[2] : last.min, recipient: lower(x[1]) };
-      else if (s.kind === 'v4' || s.kind === 'other' || s.kind === 'unreadable') return null;
+      else if (s.kind === 'sweep' && last && lower(x[0]) === (last.tokenOut === 'eth-native' ? ZERO : last.tokenOut)) last = { tokenOut: last.tokenOut, min: x[2] > last.min ? x[2] : last.min, recipient: lower(x[1]) };
+      else if (s.kind === 'other' || s.kind === 'unreadable') return null;
     }
     if (!last || last.recipient === UR_SELF) return null;
     return { router: 'universal', tokenIn: first?.tokenIn || null, maxIn: facts.value > 0n ? null : first?.maxIn ?? null, ...last, recipient: resolve(last.recipient) };
@@ -279,6 +287,13 @@ function compareSwap(swap, facts, events, network, n, add) {
   if (swap.tokenIn && swap.maxIn !== null && swap.maxIn !== undefined) {
     const paid = sum(events.filter(e => e.kind === 'transfer' && e.standard === 'erc20' && e.token === swap.tokenIn && e.from === n.ownAddress));
     if (paid > swap.maxIn) add('danger', `More left your wallet than the swap allowed: ${amt(paid, swap.tokenIn)} instead of at most ${amt(swap.maxIn, swap.tokenIn)}.`);
+  }
+  if (swap.tokenOut === 'eth-native') {
+    // A Uniswap v4 pool pays ETH out directly: an internal transfer the receipt does not show, and no WETH involved.
+    const eth = `${unitsText(swap.min, 18) || '0'} ${network.testnet ? 'test ETH' : 'ETH'}`;
+    const where = swap.recipient === n.ownAddress ? 'your wallet' : n.name(swap.recipient);
+    add(swap.min === 0n ? 'caution' : 'info', `The Uniswap v4 pool pays ETH out directly${swap.min === 0n ? ', and the swap had no minimum, so it was allowed to pay nothing' : `, at least ${eth}`}, to ${where}. Plain ETH payments made by a contract are not in the receipt: check the block explorer’s “internal transactions” tab to see the amount.`);
+    return;
   }
   if (swap.tokenOut === 'eth') {
     // ETH paid out by a router is an internal transfer the receipt does not show; the WETH it unwrapped is.

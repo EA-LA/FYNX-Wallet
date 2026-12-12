@@ -47,7 +47,7 @@ import { readFees, feeCosts, feeHeadline, pilotLine, costLine, coverCount, feeMa
 import { readPermissions, describePermission, permissionsHeadline, permissionTargets, cleanSpenders, addSpender, removeSpender, isApprovalCall, readingAge, revokeEvidence, evidenceNote, SPENDERS_KEY, allowanceState } from './spend-permissions.js';
 import { parseTokenInput, readToken, tokenVerdict, tokenText, exampleFacts, LEVELS as TC_LEVELS } from './token-check.js';
 import { parseTxInput, readTransaction, explainTransaction, txText, exampleTransaction, callRequestText, LEVELS as XC_LEVELS } from './tx-explain.js';
-import { explainRequest, explainMarkdown, checkSignature, proofMessage, cleanDecimals, universalExample } from './sign-check.js';
+import { explainRequest, explainMarkdown, checkSignature, proofMessage, cleanDecimals, universalExample, universalV4Example } from './sign-check.js';
 import { bookEntries, entryNote, addWallet, forgetWallet, restoreWallet, bookText, BOOK_SHOWN, networkWarning, NETWORK_NAMES, networkSuggestions, suggestionText, setWalletNetwork } from './address-book.js';
 import { cleanTransfers, filterTransfers, isFiltered, totals as historyTotals, byMonth, counterparties, cleanLabels, setLabel, labelOf, historyCSV, csvName as historyCsvName, summaryText as historySummary } from './history-tools.js';
 import { OUTREACH_KEY, cleanOutreach, entryFor as outreachEntry, markInvited, markFollowedUp, markAnswer, undoLast as outreachUndo, inviteState, outreachSummary, nextToInvite, trackedElsewhere, outreachHeadline, outreachAttention, outreachReport, outreachReportLines, parseOutreachReport, mergeOutreach } from './pilot-outreach.js';
@@ -1902,6 +1902,11 @@ $('#sc-example-swap').addEventListener('click', () => {
   // A made-up Uniswap app swap of the kind fake swap sites send: the real router, but paid to someone else, no minimum.
   $('#sc-input').value = universalExample(connection?.network?.id ?? (Number($('#network-choice').value) || 84532));
   renderSignCheck(); setText('#sc-status', 'Example only: a made-up swap request that pays someone else and has no minimum.');
+});
+$('#sc-example-v4').addEventListener('click', () => {
+  // The same trick through a Uniswap v4 pool: USDC taken through Permit2, the ETH paid to someone else, no minimum.
+  $('#sc-input').value = universalV4Example(connection?.network?.id ?? (Number($('#network-choice').value) || 84532));
+  renderSignCheck(); setText('#sc-status', 'Example only: a made-up Uniswap v4 swap request that pays someone else and has no minimum.');
 });
 $('#sc-copy').addEventListener('click', async () => {
   const text = explainMarkdown(scResult); if (!text) return;

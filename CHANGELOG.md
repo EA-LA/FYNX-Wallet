@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-12 00:20 UTC — [autopilot] Signature check and Transaction check now read Uniswap v4 swaps
+
+- Owner workspace → Crypto tools → **Signature check** now reads swaps that go through **Uniswap v4 pools** (more and more of the Uniswap app's swaps), which it could not read before. Each step is shown in plain words: the swap and its route, what is taken from your wallet, what is sent and to whom, app fees, and leftovers.
+- It says **"Do not sign"** when the swapped tokens go to someone else, when there is no minimum, when part of what you pay is sent to a stranger, or when small payouts would be "given up" instead of paid to you. The minimum you get is worked out **after** any app fee. Pools that run extra code (a "hook") are named.
+- New button **Example: fake v4 swap** shows what a dangerous v4 swap request looks like, without connecting anything.
+- **Transaction check → "Did it happen as asked?"** now also compares v4 swaps your wallet sent: whether more left your wallet than allowed and whether at least the minimum arrived. When a v4 pool pays you plain ETH, it tells you where to see it on the block explorer.
+- Nothing is signed, sent or saved. See it at https://ea-la.github.io/FYNX-Wallet/owner.html → Crypto tools → Signature check.
+
 ## 2026-12-11 20:45 UTC — [autopilot] Wallet health now shows on Today and in the emergency plan
 
 - Owner workspace → Dashboard → Today has a new "wallet health" tile with the result of your last wallet check (how many checks were fine, what was not, which network, how long ago). It says "not checked yet" if your wallet is verified but was never checked in this browser, and asks you to check again after 30 days.

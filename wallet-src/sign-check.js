@@ -334,6 +334,104 @@ function urWho(address, known) {
 }
 const urAmount = (units, token, what = 'what the router holds at that point') => (units === UR_BALANCE ? `everything (${what})` : amountText(units, token));
 
+// ---------- Uniswap v4 (Universal Router command V4_SWAP) ----------
+// The V4_SWAP input is abi.encode(bytes actions, bytes[] params): one byte per action, one encoded parameter set
+// each. Action numbers and parameter layouts from Uniswap v4-periphery (src/libraries/Actions.sol and
+// src/interfaces/IV4Router.sol). Recipients and amounts use the same conventions as the Universal Router: 0x…01 = the
+// sender, 0x…02 = the router; amount 0 = "whatever is owed at that point" (OPEN_DELTA), 2^255 = the router's balance.
+const V4_KEY = '(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks)';
+const V4_PATH = '(address intermediateCurrency,uint24 fee,int24 tickSpacing,address hooks,bytes hookData)[]';
+const V4_ACTIONS = {
+  0x06: ['in-single', [`(${V4_KEY} poolKey,bool zeroForOne,uint128 amountIn,uint128 amountOutMinimum,bytes hookData)`]],
+  0x07: ['in', [`(address currencyIn,${V4_PATH} path,uint128 amountIn,uint128 amountOutMinimum)`]],
+  0x08: ['out-single', [`(${V4_KEY} poolKey,bool zeroForOne,uint128 amountOut,uint128 amountInMaximum,bytes hookData)`]],
+  0x09: ['out', [`(address currencyOut,${V4_PATH} path,uint128 amountOut,uint128 amountInMaximum)`]],
+  0x0b: ['settle', [T.addr, T.u, T.bool]], 0x0c: ['settle-all', [T.addr, T.u]],
+  0x0e: ['take', [T.addr, T.addr, T.u]], 0x0f: ['take-all', [T.addr, T.u]], 0x10: ['take-portion', [T.addr, T.addr, T.u]],
+  0x11: ['take-pair', [T.addr, T.addr, T.addr]], 0x12: ['close', [T.addr]], 0x13: ['clear-or-take', [T.addr, T.u]],
+  0x14: ['sweep', [T.addr, T.addr]], 0x15: ['wrap', [T.u]], 0x16: ['unwrap', [T.u]],
+};
+const V4_OTHER = { 0x00: 'adding to a liquidity position', 0x01: 'removing from a liquidity position', 0x02: 'opening a liquidity position', 0x03: 'closing a liquidity position', 0x04: 'adding to a liquidity position', 0x05: 'opening a liquidity position', 0x0a: 'a donation to a pool', 0x0d: 'paying two tokens at once (liquidity)', 0x17: 'minting pool-manager claim tokens', 0x18: 'burning pool-manager claim tokens' };
+// Pools whose fee is set by their hook have this flag instead of a fee (v4-core LPFeeLibrary.DYNAMIC_FEE_FLAG).
+export const V4_DYNAMIC_FEE = 0x800000;
+
+// Reads one V4_SWAP input into actions: [{ kind, code, args }] (kind 'other' or 'unreadable' when FYNX cannot read
+// it). Returns null when the input itself is not a v4 action list.
+export function readV4(inputHex) {
+  let actions, params;
+  try { [actions, params] = AbiCoder.defaultAbiCoder().decode(['bytes', 'bytes[]'], inputHex ?? '0x'); } catch { return null; }
+  const codes = getBytes(actions);
+  if (!codes.length || codes.length !== params.length) return null;
+  const coder = AbiCoder.defaultAbiCoder();
+  return [...codes].map((code, i) => {
+    const def = V4_ACTIONS[code];
+    if (!def) return { kind: 'other', code, what: V4_OTHER[code] || null };
+    try { return { kind: def[0], code, args: coder.decode(def[1], params[i]) }; } catch { return { kind: 'unreadable', code }; }
+  });
+}
+
+// Pure summary of v4 actions: the swaps (route, pools, hooks, amounts), what is paid in, what is taken out and to
+// whom, fees, and the output the swaps produce with its guaranteed minimum after any fee taken from it.
+export function summarizeV4(actions) {
+  const swaps = [], settles = [], takes = [], portions = [], sweeps = [], clears = [], other = [];
+  let unwrap = false;
+  for (const a of actions || []) {
+    const x = a.args;
+    if (a.kind === 'in-single' || a.kind === 'out-single') {
+      const p = x[0], k = p.poolKey, zf = p.zeroForOne;
+      const [tin, tout] = zf ? [k.currency0, k.currency1] : [k.currency1, k.currency0];
+      const exactIn = a.kind === 'in-single';
+      swaps.push({ exactIn, route: [lower(tin), lower(tout)], fees: [Number(k.fee)], hooks: [lower(k.hooks)], amount: exactIn ? p.amountIn : p.amountOut, limit: exactIn ? p.amountOutMinimum : p.amountInMaximum });
+    } else if (a.kind === 'in' || a.kind === 'out') {
+      const p = x[0], path = [...p.path], exactIn = a.kind === 'in';
+      if (!path.length) { other.push({ code: a.code, what: 'a swap with an empty route' }); continue; }
+      const mids = path.map(h => lower(h.intermediateCurrency));
+      const route = exactIn ? [lower(p.currencyIn), ...mids] : [...mids, lower(p.currencyOut)];
+      swaps.push({ exactIn, route, fees: path.map(h => Number(h.fee)), hooks: path.map(h => lower(h.hooks)), amount: exactIn ? p.amountIn : p.amountOut, limit: exactIn ? p.amountOutMinimum : p.amountInMaximum });
+    } else if (a.kind === 'settle') settles.push({ token: lower(x[0]), amount: x[1], user: x[2], all: false });
+    else if (a.kind === 'settle-all') settles.push({ token: lower(x[0]), amount: x[1], user: true, all: true });
+    else if (a.kind === 'take') takes.push({ token: lower(x[0]), to: lower(x[1]), amount: x[2], all: false });
+    else if (a.kind === 'take-all') takes.push({ token: lower(x[0]), to: UR_SENDER, amount: x[1], all: true });
+    else if (a.kind === 'take-pair') { takes.push({ token: lower(x[0]), to: lower(x[2]), amount: 0n, all: false }, { token: lower(x[1]), to: lower(x[2]), amount: 0n, all: false }); }
+    else if (a.kind === 'take-portion') portions.push({ token: lower(x[0]), to: lower(x[1]), bips: x[2] });
+    else if (a.kind === 'sweep') sweeps.push({ token: lower(x[0]), to: lower(x[1]) });
+    else if (a.kind === 'clear-or-take') clears.push({ token: lower(x[0]), max: x[1] });
+    else if (a.kind === 'unwrap') unwrap = true;
+    else if (a.kind === 'wrap' || a.kind === 'close') { /* router-internal bookkeeping */ }
+    else other.push({ code: a.code, what: a.kind === 'unreadable' ? null : a.what });
+  }
+  // What the swaps produce: the minimum each one guarantees, per token. An exact-in swap whose amount is 0 spends the
+  // whole output of an earlier swap (a hop), so that output is not paid out.
+  const produced = new Map();
+  for (const s of swaps) {
+    const tin = s.route[0], tout = s.route[s.route.length - 1];
+    if (s.exactIn && s.amount === 0n && produced.has(tin)) produced.delete(tin);
+    produced.set(tout, (produced.get(tout) || 0n) + (s.exactIn ? s.limit : s.amount));
+  }
+  let output = null;
+  for (const [token, swapMin] of produced) {
+    const take = takes.find(t => t.token === token);
+    if (!take) continue;
+    const fee = portions.filter(p => p.token === token).reduce((t, p) => t + p.bips, 0n);
+    let min = fee > 0n ? swapMin - (swapMin * fee + 9999n) / 10000n : swapMin;
+    if (min < 0n) min = 0n;
+    if (take.amount > min && take.amount < UR_BALANCE) min = take.amount;
+    output = { token, min, to: take.to, take };
+    break;
+  }
+  // A v4 UNWRAP turns WETH the router took into ETH for the next Universal Router step (usually a sweep to you).
+  if (output && unwrap && output.to === UR_SELF && tokenInfo(output.token)?.symbol === 'WETH') output = { ...output, token: ZERO };
+  // Paid into the pool: by the wallet (through Permit2, or ETH sent with the transaction) or by the router.
+  const first = swaps[0] || null;
+  const paidIn = settles.filter(s => s.user).map(s => {
+    const swap = swaps.find(w => w.route[0] === s.token);
+    const exact = swap && swap.exactIn && swap.amount > 0n && (s.amount === 0n || s.amount === swap.amount);
+    return { token: s.token, amount: exact ? swap.amount : (s.amount === 0n && swap && !swap.exactIn ? swap.limit : s.amount), atMost: !exact };
+  });
+  const elsewhere = takes.filter(t => !output || t !== output.take).filter(t => t.token !== output?.token || t.to !== output?.to);
+  return { swaps, settles, takes, portions, sweeps, clears, other, unwrap, output, paidIn, elsewhere, first };
+}
+
 // Reads the router's command list into plain steps, then sums it up: what you pay, what you get at least and where it
 // goes, fees taken, permissions included. Pure; never rounds amounts.
 export function readUniversal(commandsHex, inputs) {
@@ -344,11 +442,48 @@ export function readUniversal(commandsHex, inputs) {
     const raw = parseInt(bytes.slice(i * 2, i * 2 + 2), 16), type = raw & 0x3f, mayFail = Boolean(raw & 0x80);
     const def = UR_COMMANDS[type];
     if (!def) { steps.push({ kind: 'other', code: type, mayFail, what: UR_OTHER[type] || null }); continue; }
-    if (!def[1]) { steps.push({ kind: def[0], code: type, mayFail }); continue; }
+    if (!def[1]) { const actions = readV4(inputs[i]); steps.push(actions ? { kind: def[0], code: type, mayFail, actions } : { kind: 'v4', code: type, mayFail, actions: null }); continue; }
     try { steps.push({ kind: def[0], code: type, mayFail, args: coder.decode(def[1], inputs[i] ?? '0x') }); }
     catch { steps.push({ kind: 'unreadable', code: type, mayFail }); }
   }
   return steps;
+}
+
+const v4Fee = f => (f === V4_DYNAMIC_FEE ? 'fee set by the pool’s hook' : feeText(f));
+// One plain line per v4 action, in order.
+function v4Lines(actions, known) {
+  const name = t => tokenName(t);
+  return actions.map(a => {
+    const x = a.args;
+    switch (a.kind) {
+      case 'in-single': case 'out-single': case 'in': case 'out': {
+        const w = summarizeV4([a]).swaps[0];
+        if (!w) return 'A swap with an empty route';
+        const tin = w.route[0], tout = w.route[w.route.length - 1];
+        const hooked = w.hooks.some(h => h && h !== ZERO) ? ', pool with a hook' : '';
+        const route = `${w.route.map(name).join(' → ')} (v4, ${w.fees.map(v4Fee).join(', ')}${hooked})`;
+        const pay = w.exactIn ? (w.amount === 0n ? 'everything the step before produced' : amountText(w.amount, tin)) : `at most ${amountText(w.limit, tin)}`;
+        const get = w.exactIn ? `at least ${amountText(w.limit, tout)}` : `exactly ${amountText(w.amount, tout)}`;
+        return `Swap ${route}: pay ${pay}, get ${get}`;
+      }
+      case 'settle-all': return lower(x[0]) === ZERO ? `Pay the ETH for the swap from the ETH sent with it (at most ${amountText(x[1], ZERO)})` : `Pay at most ${amountText(x[1], x[0])} from your wallet (through Permit2)`;
+      case 'settle': {
+        const amt = x[1] === 0n ? `what the swap needs of ${name(x[0])}` : x[1] === UR_BALANCE ? `all the ${name(x[0])} the router holds` : amountText(x[1], x[0]);
+        return x[2] && lower(x[0]) !== ZERO ? `Pay ${amt} from your wallet (through Permit2)` : `Pay ${amt} from what the router holds`;
+      }
+      case 'take-all': return `Send the ${name(x[0])} to you — at least ${amountText(x[1], x[0])}`;
+      case 'take': return `Send ${x[2] === 0n ? `all the ${name(x[0])} owed` : amountText(x[2], x[0])} to ${urWho(x[1], known).text}`;
+      case 'take-pair': return `Send all the ${name(x[0])} and ${name(x[1])} owed to ${urWho(x[2], known).text}`;
+      case 'take-portion': return `Fee: ${(Number(x[2]) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}% of the ${name(x[0])} to ${urWho(x[1], known).text}`;
+      case 'sweep': return `Send what is left of ${name(x[0])} to ${urWho(x[1], known).text}`;
+      case 'clear-or-take': return `Give up the ${name(x[0])} if it is ${amountText(x[1], x[0])} or less; otherwise send it to you`;
+      case 'close': return `Settle up ${name(x[0])} (pay or collect what is owed)`;
+      case 'wrap': return `Turn ${x[0] === 0n || x[0] === UR_BALANCE ? 'the router’s ETH' : amountText(x[0], ZERO)} into WETH`;
+      case 'unwrap': return `Turn ${x[0] === 0n || x[0] === UR_BALANCE ? 'the router’s WETH' : `${unitsText(x[0], 18)} WETH`} back into ETH`;
+      case 'unreadable': return `Action ${a.code} with data FYNX cannot read`;
+      default: return `Action ${a.code}${a.what ? `: ${a.what}` : ''} (not part of a swap; not read by FYNX)`;
+    }
+  });
 }
 
 function explainUniversal(a, to, value, target, ctx, now) {
@@ -413,8 +548,23 @@ function explainUniversal(a, to, value, target, ctx, now) {
     } else if (s.kind === 'balance-check') {
       lines.push([label, `Stop the whole transaction unless ${urWho(x[0], known).text} holds at least ${amountText(x[2], x[1])} at this point`]);
     } else if (s.kind === 'v4') {
-      swaps++; unknown++;
-      lines.push([label, 'A Uniswap v4 swap (FYNX cannot read its tokens or amounts yet)']);
+      if (!s.actions) { swaps++; unknown++; lines.push([label, 'A Uniswap v4 swap whose steps FYNX cannot read']); continue; }
+      const v = summarizeV4(s.actions);
+      swaps += v.swaps.length;
+      lines.push([label, `Uniswap v4: ${s.actions.length} action(s) inside`]);
+      for (const [j, line] of v4Lines(s.actions, known).entries()) lines.push([`${label.replace(/ \(allowed to fail\)$/, '')}.${j + 1}`, line]);
+      for (const p of v.paidIn) if (p.token !== ZERO) pays.push(`${p.atMost && p.amount > 0n ? 'at most ' : ''}${p.amount > 0n ? amountText(p.amount, p.token) : `what the swap needs of ${tokenName(p.token)}`}`);
+      for (const f of v.portions) fees.push({ bips: f.bips, rcpt: urWho(f.to, known) });
+      for (const h of new Set(v.swaps.flatMap(w => w.hooks).filter(h => h && h !== ZERO))) flag(r, 'info', `A pool in this swap runs extra code (a “hook”) at ${shortAddr(checksum(h))}. Anyone can write a hook and Uniswap does not check them; your minimum still protects what you get.`);
+      if (v.output) lastOut = { token: v.output.token, min: v.output.min, to: v.output.to, rcpt: urWho(v.output.to, known) };
+      else if (v.swaps.length) { unknown++; lines.push([label, 'Nothing in this step pays out the swapped tokens']); }
+      for (const t of v.elsewhere) {
+        const rcpt = urWho(t.to, known);
+        if (rcpt.kind === 'self' || rcpt.kind === 'own' || rcpt.kind === 'router') continue;
+        gets.push(`${t.amount > 0n && t.amount < UR_BALANCE ? amountText(t.amount, t.token) : `whatever is left of ${tokenName(t.token)}`} to ${rcpt.text}`);
+      }
+      for (const c of v.clears) if (v.output && c.token === v.output.token && c.max > 0n) { flag(r, 'danger', `If the swap pays out ${amountText(c.max, c.token)} or less, those tokens are given up instead of paid to you.`); raise(r, 'danger'); }
+      unknown += v.other.length;
     } else {
       unknown++;
       lines.push([label, s.kind === 'unreadable' ? `Command ${s.code} with data FYNX cannot read` : `Command ${s.code}${s.what ? `: ${s.what}` : ''} (not read by FYNX)`]);
@@ -685,5 +835,20 @@ export function universalExample(chainId, now = Date.now()) {
   const path = `0x${n.usdc.slice(2)}${(500).toString(16).padStart(6, '0')}${n.weth.slice(2)}`.toLowerCase();
   const input = coder.encode(['address', 'uint256', 'uint256', 'bytes', 'bool'], ['0x000000000000000000000000000000000000dEaD', 25000000n, 0n, path, true]);
   const data = ERC.encodeFunctionData('execute(bytes,bytes[],uint256)', ['0x00', [input], BigInt(Math.floor(now / 1000) + 1200)]);
+  return JSON.stringify({ to: router, data, value: '0x0', chainId: id }, null, 2);
+}
+
+// "Example: fake v4 swap" → the same trick through a Uniswap v4 pool: 25 USDC for ETH, taken from your wallet through
+// Permit2, the ETH sent to someone else, no minimum. A real router address; no price is implied (minimum is zero).
+export function universalV4Example(chainId, now = Date.now()) {
+  const id = UNIVERSAL_ROUTERS[chainId] && NETWORKS[chainId]?.usdc ? Number(chainId) : 84532;
+  const n = NETWORKS[id], router = UNIVERSAL_ROUTERS[id].routers['2.0'];
+  const coder = AbiCoder.defaultAbiCoder();
+  const key = { currency0: ZERO, currency1: n.usdc, fee: 500, tickSpacing: 10, hooks: ZERO };
+  const swap = coder.encode([`(${V4_KEY} poolKey,bool zeroForOne,uint128 amountIn,uint128 amountOutMinimum,bytes hookData)`], [{ poolKey: key, zeroForOne: false, amountIn: 25000000n, amountOutMinimum: 0n, hookData: '0x' }]);
+  const settle = coder.encode(['address', 'uint256'], [n.usdc, 25000000n]);
+  const take = coder.encode(['address', 'address', 'uint256'], [ZERO, '0x000000000000000000000000000000000000dEaD', 0n]);
+  const input = coder.encode(['bytes', 'bytes[]'], ['0x060c0e', [swap, settle, take]]);
+  const data = ERC.encodeFunctionData('execute(bytes,bytes[],uint256)', ['0x10', [input], BigInt(Math.floor(now / 1000) + 1200)]);
   return JSON.stringify({ to: router, data, value: '0x0', chainId: id }, null, 2);
 }
